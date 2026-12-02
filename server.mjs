@@ -22,7 +22,7 @@ import { PROMPTS } from './prompts.mjs';
 import { DEMO } from './demo.mjs';
 import * as garmin from './garmin.mjs';
 
-const SERVER = { name: 'health-export-ai', version: '1.13.0' };
+const SERVER = { name: 'health-export-ai', version: '1.14.0' };
 const DEFAULT_PROTOCOL = '2025-06-18';
 const log = (...a) => process.stderr.write('[mcp] ' + a.join(' ') + '\n');
 
@@ -95,6 +95,7 @@ const TOOLS = [
         start: DATE, end: DATE,
         aggregation: { type: 'string', enum: ['avg', 'sum', 'min', 'max', 'latest'] },
         granularity: GRANULARITY, limit: LIMIT,
+        detail: { type: 'boolean', description: 'At day granularity, add each day\'s metadata from a live source (Garmin Connect) as `meta`: HRV status and baseline, sleep window, score qualifiers and naps, every weigh-in of the day, Body Battery feedback, the day\'s clock window and trip. Off by default; the answer then says how many days carry it. Use with a narrower range.' },
         filterDays: {
           type: 'object',
           description: 'Restrict to days covered by matching logged events (health-events.json and health-events-agent.json): endDate ranges cover every day inclusive, point events cover their single day, negate:true keeps only days NOT covered. The answer states how many days matched. Example: HRV on night-shift blocks vs days off.',
@@ -245,6 +246,7 @@ const TOOLS = [
         start: DATE, end: DATE,
         limit: { type: 'integer', description: 'Workouts per page (default 50, max 200).' },
         cursor: { type: 'string', description: 'Opaque cursor from a previous call\'s nextCursor.' },
+        detail: { type: 'boolean', description: 'Include each Garmin Connect workout\'s full detail under `garmin` (heart-rate and power zones, cadence, running dynamics, splits, training effect, strength sets). Off by default; the answer says how many workouts have it. Use with a smaller limit.' },
       },
     },
     _meta: BIG_RESULT_META,

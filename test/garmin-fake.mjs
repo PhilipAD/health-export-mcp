@@ -21,7 +21,7 @@ export function dayValues(d) {
   };
 }
 
-export function startFakeGarmin({ key = 'test-personal-key', from = '2026-10-01', to = '2026-12-02', activities = [], tokenBody = 'plain', behaviour = {} } = {}) {
+export function startFakeGarmin({ key = 'test-personal-key', from = '2026-10-01', to = '2026-12-02', activities = [], tokenBody = 'plain', behaviour = {}, dataset = null } = {}) {
   const calls = [];
   let tokensIssued = 0;
   const inRange = (d) => d >= from && d <= to;
@@ -43,6 +43,17 @@ export function startFakeGarmin({ key = 'test-personal-key', from = '2026-10-01'
     if (!/^Bearer [A-Za-z0-9._~+/=-]+$/.test(req.headers.authorization ?? '')) return json(401, { message: 'unauthorized' });
     const p = url.pathname, q = url.searchParams;
     let m;
+    if (dataset) {   // serve a simulated account (test/garmin-sim.mjs) by date range, with Garmin's range limits
+      const between = (d, s, e) => d >= s && d <= e;
+      if (p === '/usersummary-service/v2/dailysummaries') { const s = q.get('startDate'), e = q.get('endDate'); if (!spanOk(s, e, 366)) return json(400, {}); return json(200, { data: dataset.summaries.filter((x) => between(x.calendarDate, s, e)) }); }
+      if ((m = p.match(/^\/hrv-service\/hrv\/daily\/(\d{4}-\d{2}-\d{2})\/(\d{4}-\d{2}-\d{2})$/))) { if (!spanOk(m[1], m[2], 31)) return json(400, {}); const l = dataset.hrv.filter((x) => between(x.calendarDate, m[1], m[2])); if (!l.length) { res.writeHead(204); return res.end(); } return json(200, { userProfilePk: 99887766, hrvSummaries: l }); }
+      if (p === '/sleep-service/sleep/dailySleepSummariesByDate') { const s = q.get('startDate'), e = q.get('endDate'); if (!spanOk(s, e, 31)) return json(400, {}); return json(200, dataset.sleep.filter((x) => between(x.calendarDate, s, e))); }
+      if ((m = p.match(/^\/weight-service\/weight\/range\/(\d{4}-\d{2}-\d{2})\/(\d{4}-\d{2}-\d{2})$/))) { if (!spanOk(m[1], m[2], 31)) return json(400, {}); return json(200, { dailyWeightSummaries: dataset.weight.filter((x) => between(x.summaryDate, m[1], m[2])), totalAverage: {}, previousDateWeight: {}, nextDateWeight: {} }); }
+      if (p === '/activitylist-service/activities/search/activities') {
+        const s = q.get('startDate'), e = q.get('endDate'), start = Number(q.get('start') ?? 0), limit = Number(q.get('limit') ?? 99);
+        return json(200, dataset.activities.filter((a) => between(a.startTimeLocal.slice(0, 10), s, e)).slice(start, start + limit));
+      }
+    }
     if (p === '/usersummary-service/v2/dailysummaries') {
       const s = q.get('startDate'), e = q.get('endDate');
       if (!spanOk(s, e, 366)) return json(400, { message: 'range exceeds 1 year' });

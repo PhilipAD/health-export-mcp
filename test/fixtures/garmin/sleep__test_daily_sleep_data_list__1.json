@@ -1,0 +1,146 @@
+{
+ "uri": "/sleep-service/sleep/dailySleepData?date=2025-07-06",
+ "body": {
+  "dailySleepDTO": {
+   "id": 1751780160000,
+   "userProfilePK": 2591602,
+   "calendarDate": "2025-07-06",
+   "sleepTimeSeconds": 24208,
+   "napTimeSeconds": 0,
+   "sleepWindowConfirmed": true,
+   "sleepWindowConfirmationType": "enhanced_confirmed_final",
+   "sleepStartTimestampGMT": 1751780160000,
+   "sleepEndTimestampGMT": 1751804548000,
+   "sleepStartTimestampLocal": 1751758560000,
+   "sleepEndTimestampLocal": 1751782948000,
+   "autoSleepStartTimestampGMT": null,
+   "autoSleepEndTimestampGMT": null,
+   "sleepQualityTypePK": null,
+   "sleepResultTypePK": null,
+   "unmeasurableSleepSeconds": 0,
+   "deepSleepSeconds": 5340,
+   "lightSleepSeconds": 12240,
+   "remSleepSeconds": 6660,
+   "awakeSleepSeconds": 180,
+   "deviceRemCapable": true,
+   "retro": false,
+   "sleepFromDevice": true,
+   "averageSpO2Value": 92.0,
+   "lowestSpO2Value": 86,
+   "highestSpO2Value": 100,
+   "averageSpO2HRSleep": 47.0,
+   "averageRespirationValue": 13.0,
+   "lowestRespirationValue": 9.0,
+   "highestRespirationValue": 17.0,
+   "awakeCount": 0,
+   "avgSleepStress": 16.0,
+   "ageGroup": "ADULT",
+   "sleepScoreFeedback": "POSITIVE_REFRESHING",
+   "sleepScoreInsight": "NONE",
+   "sleepScorePersonalizedInsight": "MOD_EXERCISE_POS_EXCELLENT_OR_GOOD_SLEEP_VIGOROUS_DURING_DAY_OUTDOOR",
+   "sleepScores": {
+    "totalDuration": {
+     "qualifierKey": "FAIR",
+     "optimalStart": 28200.0,
+     "optimalEnd": 28200.0
+    },
+    "stress": {
+     "qualifierKey": "FAIR",
+     "optimalStart": 0.0,
+     "optimalEnd": 15.0
+    },
+    "awakeCount": {
+     "qualifierKey": "EXCELLENT",
+     "optimalStart": 0.0,
+     "optimalEnd": 1.0
+    },
+    "overall": {
+     "value": 83,
+     "qualifierKey": "GOOD"
+    },
+    "remPercentage": {
+     "value": 28,
+     "qualifierKey": "EXCELLENT",
+     "optimalStart": 21.0,
+     "optimalEnd": 31.0,
+     "idealStartInSeconds": 5083.68,
+     "idealEndInSeconds": 7504.48
+    },
+    "restlessness": {
+     "qualifierKey": "EXCELLENT",
+     "optimalStart": 0.0,
+     "optimalEnd": 5.0
+    },
+    "lightPercentage": {
+     "value": 51,
+     "qualifierKey": "EXCELLENT",
+     "optimalStart": 30.0,
+     "optimalEnd": 64.0,
+     "idealStartInSeconds": 7262.4,
+     "idealEndInSeconds": 15493.12
+    },
+    "deepPercentage": {
+     "value": 22,
+     "qualifierKey": "EXCELLENT",
+     "optimalStart": 16.0,
+     "optimalEnd": 33.0,
+     "idealStartInSeconds": 3873.28,
+     "idealEndInSeconds": 7988.64
+    }
+   },
+   "sleepVersion": 2,
+   "sleepNeed": {
+    "userProfilePk": 2591602,
+    "calendarDate": "2025-07-06",
+    "deviceId": 3469703076,
+    "timestampGmt": "2025-07-05T21:10:00",
+    "baseline": 470,
+    "actual": 470,
+    "feedback": "NO_CHANGE_NO_ADJUSTMENTS",
+    "trainingFeedback": "NO_CHANGE",
+    "sleepHistoryAdjustment": "NO_CHANGE",
+    "hrvAdjustment": "NO_CHANGE",
+    "napAdjustment": "NO_CHANGE",
+    "displayedForTheDay": false,
+    "preferredActivityTracker": true
+   },
+   "nextSleepNeed": {
+    "userProfilePk": 2591602,
+    "calendarDate": "2025-07-07",
+    "deviceId": 3469703076,
+    "timestampGmt": "2025-07-06T12:22:29",
+    "baseline": 470,
+    "actual": 470,
+    "feedback": "NO_CHANGE_NO_ADJUSTMENTS",
+    "trainingFeedback": "NO_CHANGE",
+    "sleepHistoryAdjustment": "NO_CHANGE",
+    "hrvAdjustment": "NO_CHANGE",
+    "napAdjustment": "NO_CHANGE",
+    "displayedForTheDay": false,
+    "preferredActivityTracker": true
+   },
+   "breathingDisruptionSeverity": "NONE"
+  },
+  "sleepMovement": null,
+  "remSleepData": true,
+  "sleepLevels": null,
+  "wellnessSpO2SleepSummaryDTO": {
+   "userProfilePk": 2591602,
+   "deviceId": 3469703076,
+   "sleepMeasurementStartGMT": "2025-07-06T05:37:00.0",
+   "sleepMeasurementEndGMT": "2025-07-06T11:59:00.0",
+   "alertThresholdValue": null,
+   "numberOfEventsBelowThreshold": null,
+   "durationOfEventsBelowThreshold": null,
+   "averageSPO2": 92.0,
+   "averageSpO2HR": 47.0,
+   "lowestSPO2": 86
+  },
+  "skinTempDataExists": true,
+  "avgSkinTempDeviationC": -0.1,
+  "avgSkinTempDeviationF": -0.2,
+  "bodyBatteryChange": 68,
+  "skinTempCalibrationDays": 19,
+  "restingHeartRate": 45
+ }
+}

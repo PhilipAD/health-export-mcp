@@ -299,6 +299,8 @@ function workoutsWithGarmin(list) {
   return merged;
 }
 export const garminSynced = () => !DEMO && process.env.HEALTH_GARMIN !== '0' && !!garmin.loadCache(garmin.garminDir());
+/** Garmin has synced at least one activity: only then does get_workouts have something without the app's file. */
+const garminHasWorkouts = () => garminSynced() && Object.keys(garmin.loadCache(garmin.garminDir())?.activities ?? {}).length > 0;
 
 /// The prototype-less view of the last parsed cache, keyed on the parsed object's identity so it is
 /// invalidated exactly when `readJSONCached` re-reads the file.
@@ -511,7 +513,7 @@ function resolveGranularity(pointCount, requested, limit) {
 // Roll daily points up to `granularity`. Cumulative metrics sum within a bucket, everything else
 // averages -- the same rule HealthCache uses on the writing side, so a monthly step total and a
 // monthly resting-HR average both mean what a reader expects.
-function rollUp(points, granularity, cumulative) {
+function rollUp(points, granularity, cumulative, detail = false) {
   // A day rebuilt after late or deleted samples carries `recomputed_at`; an untouched day carries
   // nothing extra, so the two are distinguishable point by point (schema minor 1).
   if (granularity === 'day') {
@@ -521,6 +523,9 @@ function rollUp(points, granularity, cumulative) {
       ...(typeof p.r === 'string' && { recomputed_at: p.r }),
       ...(typeof p.src === 'string' && { src: p.src }),
       ...(p.by && typeof p.by === 'object' && !Array.isArray(p.by) && { by: p.by }),
+      // A day's categorical metadata from a live source (Garmin: HRV status, sleep score qualifiers,
+      // sleep window, weigh-ins of the day). Day granularity only; rolled-up buckets drop it.
+      ...(detail && p.x && typeof p.x === 'object' && !Array.isArray(p.x) && { meta: p.x }),
     }));
   }
   const buckets = new Map();
@@ -1322,7 +1327,7 @@ function bpReadings(points, gran) {
   };
 }
 
-export async function getHealthMetrics({ metric, start, end, aggregation, granularity, limit, filterDays, _excludeDays } = {}) {
+export async function getHealthMetrics({ metric, start, end, aggregation, granularity, limit, filterDays, detail, _excludeDays } = {}) {
   assertUnlocked();
   // The tool schema declares an enum and nothing enforced it, so `aggregation:"median"` fell through
   // to the default branch, returned the MEAN, and echoed "median" back — a wrong number wearing a
@@ -1381,9 +1386,13 @@ export async function getHealthMetrics({ metric, start, end, aggregation, granul
       excludedDays = before - points.length;
     }
     const gran = resolveGranularity(points.length, granularity, perMetric);
-    const rolled = rollUp(points, gran, !!m.cumulative);
+    const rolled = rollUp(points, gran, !!m.cumulative, detail === true);
+    // Per-day metadata from a live source (Garmin) is opt-in: a year of it would overflow the answer
+    // budget, so a plain call says how many days carry it and `detail: true` returns it.
+    const metaDays = gran === 'day' && detail !== true ? points.filter((p) => p.x).length : 0;
     out[name] = {
       ...(resolvedFrom && { resolvedFrom }),
+      ...(metaDays > 0 && { metaAvailable: metaDays, metaNote: 'Pass detail:true (with a narrower range) for each day\'s metadata: statuses, qualifiers, sleep window, every weigh-in.' }),
       ...(_excludeDays && { excludedDays }),
       unit: m.unit || '',
       cumulative: !!m.cumulative,
@@ -1802,12 +1811,19 @@ const WORKOUTS_MAX_LIMIT = 200;
 // end yields an empty final page instead of a silent restart from page one.
 const workoutKey = (w) => `${String(w.start ?? '')}#${String(w.id ?? '')}`;
 
-export async function getWorkouts({ activityType, start, end, limit, cursor } = {}) {
+const hasDetail = (w) => !!w.garmin || (Array.isArray(w.alsoRecordedBy) && w.alsoRecordedBy.some((x) => x.garmin));
+function stripDetail(w) {
+  if (!hasDetail(w)) return w;
+  const { garmin: _g, ...rest } = w;
+  if (Array.isArray(rest.alsoRecordedBy)) rest.alsoRecordedBy = rest.alsoRecordedBy.map(({ garmin: _x, ...c }) => c);
+  return rest;
+}
+export async function getWorkouts({ activityType, start, end, limit, cursor, detail } = {}) {
   assertUnlocked();
   start = assertDay(start, 'start');
   end = assertDay(end, 'end');
   if (start && end && start > end) throw new Error(`start (${start}) is after end (${end})`);
-  if (!DEMO && !fileExists(WORKOUTS_FILE) && !garminSynced()) {
+  if (!DEMO && !fileExists(WORKOUTS_FILE) && !garminHasWorkouts()) {
     return {
       available: false,
       note: `No ${WORKOUTS_FILE} found beside the daily cache. It appears once the iOS app exports workouts. Absence means workouts were not exported, not that none happened.`,
@@ -1856,7 +1872,10 @@ export async function getWorkouts({ activityType, start, end, limit, cursor } = 
     // Records go out AS-IS. The newer optional keys (avgHeartRate, intervals, running dynamics,
     // hasRoute) exist only in caches written by app 1.5+; an older cache simply lacks them and
     // nothing here fabricates or defaults them.
-    workouts: page,
+    // Garmin's full activity detail (zones, power, cadence, splits, sets) is opt-in for the same
+    // reason: fifty of them overflow the answer budget. `detail: true` returns it.
+    workouts: detail === true ? page : page.map(stripDetail),
+    ...(detail !== true && page.some(hasDetail) && { detailAvailable: page.filter(hasDetail).length, detailNote: 'Pass detail:true (with a smaller limit) for Garmin\'s full activity detail on each workout.' }),
     nextCursor,
     ...(nextCursor && {
       note: `Returned ${page.length} of ${sorted.length} matching workouts. Call again with cursor:"${nextCursor}" for the next page.`,
