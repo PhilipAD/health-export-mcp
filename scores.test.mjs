@@ -75,7 +75,11 @@ test('readiness: one point per day, null where the app had not enough data, full
 
 test('training_load: acute, chronic, ratio, band and zones; a date range narrows it; sum is not a thing', async () => {
   const r = (await store.getHealthMetrics({ metric: 'training_load', start: '2026-12-02', aggregation: 'sum' })).training_load;
-  assert.deepEqual(r.points, [{ d: '2026-12-02', v: 282, chronic: 250.4, ratio: 1.126, status: 'band', band: 'steady' }]);
+  assert.deepEqual(r.points, [{ d: '2026-12-02', v: 282, chronic: 250.4, ratio: 1.126, status: 'band', band: 'steady',
+    atl: 284.4, ctl: 249.8, tsb: -21.7, ewmaReady: true }]);
+  assert.equal(r.days[0].unit, 'AU');
+  assert.equal(r.days[0].windows.coupled, false);
+  assert.match(r.note, /not TSS/);
   assert.equal(r.aggregation, 'avg');
   assert.match(r.aggregationAdjusted, /not summed/);
   assert.equal(r.days[0].zones.lowerBounds.length, 5);

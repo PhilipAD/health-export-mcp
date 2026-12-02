@@ -1358,7 +1358,7 @@ function bpReadings(points, gran) {
 export const SCORES_FILE = 'health-scores.json';
 export const SCORE_METRICS = { readiness: 'readiness', training_load: 'training_load' };
 const SCORE_ALIASES = { readiness: 'readiness', readiness_estimate: 'readiness', training_load: 'training_load', trainingload: 'training_load', load: 'training_load' };
-const SCORES_NOTE = "The MetricBridge app's own daily estimates, worked out on the iPhone exactly as its cards show them, against this person's own baseline: estimates, not a diagnosis or medical advice. Readiness 50 means at their usual, not 50% recovered. The acute:chronic load ratio describes training against their own usual and is not an injury predictor. Each day lists the inputs used and the inputs missing, with the reason. Method: https://healthexport.dev/methods/";
+const SCORES_NOTE = "The MetricBridge app's own daily estimates, worked out on the iPhone exactly as its cards show them, against this person's own baseline: estimates, not a diagnosis or medical advice. Readiness 50 means at their usual, not 50% recovered. The acute:chronic load ratio describes training against their own usual and is not an injury predictor. Load is in AU (effort 1 to 10 x minutes), not TSS; the rolling 7 vs 28-day numbers are the app's published method, and atl/ctl/tsb (exponentially weighted, tau 7 and 42 days, over the same loads) are an industry convention the app does not show, settled only when ewmaReady is true. Each day lists the inputs used and the inputs missing, with the reason. Method: https://healthexport.dev/methods/";
 const SCORES_DAYS_CAP = 31;
 
 export function loadScoresFile() {
@@ -1382,7 +1382,9 @@ const scorePoint = (kind, day) => {
   }
   const l = day.trainingLoad || {};
   return { d: day.d, v: Number.isFinite(l.acute) ? l.acute : null, chronic: l.chronic ?? null,
-           ratio: l.ratio ?? null, status: l.status ?? null, ...(l.band && { band: l.band }) };
+           ratio: l.ratio ?? null, status: l.status ?? null, ...(l.band && { band: l.band }),
+           // The exponentially weighted convention over the same loads (CTL/ATL/TSB), when the app sent it.
+           ...(l.ewma && { atl: l.ewma.atl ?? null, ctl: l.ewma.ctl ?? null, tsb: l.ewma.tsb ?? null, ewmaReady: l.ewma.ready === true }) };
 };
 
 /** One score series for get_health_metrics, or available:false naming the switch. */

@@ -598,7 +598,7 @@ always were.
     "trainingLoad": { "formula": "training-load-v1", "status": "band", "band": "steady",
       "changePercent": 12.6, "acute": 282, "chronic": 250.4, "ratio": 1.126, "dayLoad": 360,
       "ratedWorkouts": 22, "unratedWorkouts": 1, "partial": false,
-      "effortMethods": { "apple": 15, "user": 5, "hrPopulation": 2 },
+      "effortMethods": { "apple": 15, "user": 5, "hrPopulation": 2 }, "unit": "AU", "kind": "estimate",
       "zones": { "restingHR": 56, "maxHR": 186.2, "maxSource": "age",
                  "lowerBounds": [121.1, 134.1, 147.1, 160.2, 173.2] } } } ] }
 ```
@@ -625,6 +625,24 @@ Training load (`training-load-v1`, methods section 5):
 | `dayLoad` | That day's own load. |
 | `ratedWorkouts`, `unratedWorkouts`, `partial`, `effortMethods` | Workouts in the 35 days with and without an effort, whether over 30% of the last 7 days' minutes had none, and how many took their effort from the person's rating (`user`), Apple's estimate (`apple`), or heart rate (`hrPersonal`, `hrPopulation`). |
 | `zones` | Heart-rate reserve zones for that day: `restingHR`, `maxHR`, `maxSource` (`age` or `observed`), `lowerBounds` of zones 1 to 5. Absent without a resting heart rate and a maximum. Time in zones per day is the `exertion` key of `health-days.json` (section 5). |
+
+Labels and conventions (added after a review of WHOOP, Oura, Garmin, Polar, Apple Training Load,
+TrainingPeaks and intervals.icu, and of the load literature; sources in the PR):
+
+| Field | Meaning |
+|---|---|
+| `readiness.kind`, `trainingLoad.kind` | Always `estimate`. Not a recovery percentage and not a diagnosis. |
+| `readiness.scale`, `readiness.baselineDays` | How to read the number (50 = usual), and the 60-day baseline. Do not apply another vendor's bands to it. |
+| `inputs[].statistic`, `inputs[].transform` | HRV only: `SDNN` (HealthKit's statistic, never RMSSD) on `ln`. |
+| `trainingLoad.unit` | `AU`, arbitrary units of effort x minutes (UCUM `[arb'U]`). Not TSS, not TRIMP. |
+| `trainingLoad.windows` | `acuteDays` 7, `chronicDays` 28, `chronicEndsDaysBefore` 7, `coupled: false`, rolling means. |
+| `zones.maxFormula`, `zones.method` | How the maximum was set, and the reserve fractions. |
+| `trainingLoad.ewma` | The exponentially weighted convention over the SAME daily loads, for agents that speak it: `atl` (tau 7), `ctl` (tau 42), `tsb` (yesterday's ctl minus atl), `ratio` (atl/ctl, Williams 2017), `k = 1 - exp(-1/tau)`, starting at 0 on the first workout day, `ready` false before 84 days of history. Not shown in the app and not the app's band; the rolling comparison stays the published method. |
+
+FHIR, for a receiver that stores these as Observations: the score is `valueQuantity`, `formula` is
+`method`, each entry of `inputs` is a `component` (and `derivedFrom` the source Observation), and each
+`missing` reason maps to `dataAbsentReason` (`noValueLastNight` to `not-performed`, `calibrating` and
+`stale` to `unknown`, `implausible` to `error`).
 
 **Webhook / LAN document** `scores.daily` (section 10; schema `site/schemas/webhook/v1/daily-scores.json`):
 the file payload without `schema`, `app` and `writtenAt` under `data.scores`, with
