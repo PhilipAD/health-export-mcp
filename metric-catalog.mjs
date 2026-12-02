@@ -202,3 +202,11 @@ export const METRIC_CATALOG = [
   ["wheezing","Wheezing","Wheezing","count",true,"Symptoms"],
   ["workout_effort_score","WorkoutEffortScore","Workout Effort Score","appleEffortScore",false,"Activity"],
 ];
+
+// Metrics that exist only on a newer OS than the copy promises everyone. They are canonical (named,
+// resolvable, with a unit) but NOT in METRIC_CATALOG, whose length is the advertised "194 metrics"
+// claim: that number has to stay true for every supported iPhone. RMSSD is Apple's iOS 27 type; the
+// app exports it there (1.30), and Garmin's overnight HRV is RMSSD too (garmin.mjs).
+export const NEWER_OS_METRICS = [
+  ["heart_rate_variability_rmssd","HeartRateVariabilityRMSSD","Heart Rate Variability (RMSSD)","ms",false,"Heart"],
+];

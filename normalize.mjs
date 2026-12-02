@@ -16,11 +16,11 @@
 //   * The daily cache holds ONE value per metric per day, already merged across every source by
 //     Apple Health. Per-source values are not in the export, so nothing here claims to detect or
 //     reconcile a disagreement between sources: SOURCE_MERGE says so in every answer.
-import { METRIC_CATALOG } from './metric-catalog.mjs';
+import { METRIC_CATALOG, NEWER_OS_METRICS } from './metric-catalog.mjs';
 
 /** Canonical rows keyed by id, prototype-less so "constructor" is not a metric. */
 export const CANONICAL = Object.assign(Object.create(null), Object.fromEntries(
-  METRIC_CATALOG.map(([id, hk, title, unit, cumulative, group]) => [id, { id, hk, title, unit, cumulative, group }])));
+  [...METRIC_CATALOG, ...NEWER_OS_METRICS].map(([id, hk, title, unit, cumulative, group]) => [id, { id, hk, title, unit, cumulative, group }])));
 
 // Hand-curated aliases: common generic spellings for the SAME measure. Vendor-neutral on purpose.
 const ALIASES = {
@@ -28,6 +28,7 @@ const ALIASES = {
   heart_rate: ['hr', 'pulse', 'pulse_rate', 'heartrate'],
   resting_heart_rate: ['rhr', 'resting_hr', 'restingheartrate', 'resting_pulse'],
   heart_rate_variability: ['hrv', 'hrv_sdnn', 'sdnn', 'heart_rate_variability_sdnn'],
+  heart_rate_variability_rmssd: ['rmssd', 'hrv_rmssd', 'rmssd_hrv'],
   walking_heart_rate_average: ['walking_hr', 'walking_heart_rate'],
   weight_body_mass: ['weight', 'body_weight', 'bodyweight', 'body_mass', 'mass'],
   body_fat_percentage: ['body_fat', 'bodyfat', 'fat_percentage', 'body_fat_percent'],
@@ -82,8 +83,6 @@ const AMBIGUOUS = {
 
 // Related measures that are NOT the same quantity. Refused with the reason instead of aliased.
 const NOT_EQUIVALENT = {
-  rmssd: { nearest: 'heart_rate_variability', reason: 'Apple Health stores heart rate variability as SDNN (ms). RMSSD is a different statistic over the same beats; the two are not interchangeable and no conversion exists.' },
-  hrv_rmssd: { nearest: 'heart_rate_variability', reason: 'Apple Health stores heart rate variability as SDNN (ms). RMSSD is a different statistic over the same beats; the two are not interchangeable and no conversion exists.' },
   active_minutes: { nearest: 'apple_exercise_time', reason: 'Apple Exercise Time counts minutes at or above a brisk-walk intensity. Other "active minutes" definitions use different thresholds, so they are not the same measure.' },
   total_calories: { nearest: 'active_energy', reason: 'This export stores active energy and basal (resting) energy separately. A total is their sum per day, which you can compute from both metrics; it is not stored as one metric.' },
   total_energy: { nearest: 'active_energy', reason: 'This export stores active energy and basal (resting) energy separately. A total is their sum per day, which you can compute from both metrics; it is not stored as one metric.' },

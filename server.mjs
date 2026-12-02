@@ -20,8 +20,9 @@ import * as store from './healthstore.mjs';
 import * as ev from './events.mjs';
 import { PROMPTS } from './prompts.mjs';
 import { DEMO } from './demo.mjs';
+import * as garmin from './garmin.mjs';
 
-const SERVER = { name: 'health-export-ai', version: '1.12.0' };
+const SERVER = { name: 'health-export-ai', version: '1.13.0' };
 const DEFAULT_PROTOCOL = '2025-06-18';
 const log = (...a) => process.stderr.write('[mcp] ' + a.join(' ') + '\n');
 
@@ -474,6 +475,10 @@ Usage:
   node server.mjs receive             run the LAN receiver standalone (no MCP; binds 127.0.0.1 by default)
   node server.mjs receive --print-systemd
                                       print a systemd user service that keeps the receiver running (Linux)
+  node server.mjs garmin auth         save a Garmin Personal API key (hidden prompt or stdin), checked with Garmin first
+  node server.mjs garmin sync [--days N]
+                                      pull the last N days (default 30) from Garmin Connect into the local cache
+  node server.mjs garmin status       what is synced, and when
   node server.mjs --help              this text
 
 Environment:
@@ -485,7 +490,13 @@ Environment:
   HEALTH_LISTEN_HOST/PORT    receiver bind address (default 127.0.0.1:27184) and port
   HEALTH_LISTEN_TOKEN        receiver auth token, MANDATORY on a non-loopback bind
   HEALTH_MAX_RESULT_CHARS    per-answer wire budget (default 100000)
-  HEALTH_STALE_AFTER_HOURS   hours after which get_freshness reports stale (default ${store.DEFAULT_STALE_AFTER_HOURS})`);
+  HEALTH_STALE_AFTER_HOURS   hours after which get_freshness reports stale (default ${store.DEFAULT_STALE_AFTER_HOURS})
+  GARMIN_PERSONAL_API_KEY    Garmin Personal API key (else GARMIN_PERSONAL_API_KEY_FILE, else
+                             ~/.config/garmin/connect-personal-api-key, the file Garmin's gc-personal uses)
+  GARMIN_PERSONAL_API_BASE_URL  https://personal.connectapi.garmin.cn for Garmin China accounts
+  HEALTH_GARMIN_DIR          where the Garmin cache and token live (default ~/.config/health-export-mcp/garmin)
+  HEALTH_GARMIN_SYNC_HOURS   background Garmin sync interval while the server runs (default 6)
+  HEALTH_GARMIN=0            ignore Garmin entirely`);
 }
 
 async function doctor() {
@@ -582,6 +593,7 @@ function serveStdio() {
   if (process.env.HEALTH_LISTEN === '1') {
     import('./receiver.mjs').then((r) => r.startReceiver()).catch((e) => log('receiver failed:', e.message));
   }
+  startGarminSync();
   let buffer = '';
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (chunk) => {
@@ -598,6 +610,94 @@ function serveStdio() {
   });
   process.stdin.on('end', () => process.exit(0));
   log(`ready: ${TOOLS.length} tools, ${PROMPTS.length} prompts, source: ${store.sourceLabel()}`);
+}
+
+// ---- Garmin (garmin.mjs) ----
+// No tool reaches the network. With a Garmin Personal API key set up, the server syncs Garmin in the
+// background: at start when the local cache is missing or older than HEALTH_GARMIN_SYNC_HOURS (6),
+// then on that interval while it runs. Reads stay local; get_mcp_status says when it last synced.
+async function syncGarminNow({ days, env = process.env, fetchImpl, now = Date.now() } = {}) {
+  if (DEMO) throw new Error('Garmin is not synced in demo mode: it would mix real data into synthetic data.');
+  const k = garmin.resolveKey(env);
+  if (!k.key) return { synced: false, setup: garmin.SETUP_STEPS };
+  const dir = garmin.garminDir(env);
+  const client = new garmin.GarminClient({ apiKey: k.key, base: garmin.baseUrl(env), dir, ...(fetchImpl && { fetchImpl }), now: () => now });
+  const r = await garmin.syncGarmin({ days, client, dir, now, log });
+  return { synced: true, ...r, status: garmin.status({ env, dir, now }) };
+}
+
+function startGarminSync(env = process.env) {
+  if (DEMO || env.HEALTH_GARMIN === '0') return;
+  let k;
+  try { k = garmin.resolveKey(env); } catch (e) { log('garmin:', e.message); return; }
+  if (!k.key) return;
+  const hours = Math.min(Math.max(Number(env.HEALTH_GARMIN_SYNC_HOURS) || 6, 1), 168);
+  let running = false, stop = false;
+  const tick = async () => {
+    if (running || stop) return;
+    const c = garmin.loadCache(garmin.garminDir(env));
+    const age = c?.syncedAt ? (Date.now() - Date.parse(c.syncedAt)) / 36e5 : Infinity;
+    if (age < hours) return;
+    running = true;
+    try {
+      // First sync reaches back 90 days; later ones refresh the last week, which catches late uploads.
+      const r = await syncGarminNow({ days: c ? 7 : 90, env });
+      log(`garmin: synced ${r.window?.from}..${r.window?.to} (${r.requests} requests)${r.errors ? `, ${r.errors.length} part(s) failed` : ''}`);
+    } catch (e) {
+      log('garmin sync failed:', e.message);
+      if (e.kind === 'key_refused') stop = true;   // a refused key will not start working by itself
+    } finally { running = false; }
+  };
+  tick();
+  setInterval(tick, 15 * 60 * 1000).unref();
+}
+
+async function readSecret(prompt) {
+  if (!process.stdin.isTTY) {
+    let data = '';
+    for await (const c of process.stdin) data += c;
+    return data.trim();
+  }
+  process.stderr.write(prompt);
+  process.stdin.setRawMode(true);
+  let key = '';
+  return await new Promise((resolve) => {
+    process.stdin.on('data', (b) => {
+      for (const ch of b.toString('utf8')) {
+        if (ch === '\r' || ch === '\n') { process.stdin.setRawMode(false); process.stdin.pause(); process.stderr.write('\n'); resolve(key.trim()); return; }
+        if (ch === '\u0003') { process.stdin.setRawMode(false); process.exit(130); }
+        if (ch === '\u007f') key = key.slice(0, -1); else key += ch;
+      }
+    });
+  });
+}
+
+async function garminCommand(argv) {
+  const sub = argv[1];
+  const out = (o) => process.stdout.write(JSON.stringify(o, null, 2) + '\n');
+  try {
+    if (sub === 'auth') {
+      const key = await readSecret('Paste your Garmin Personal API key (input hidden): ');
+      if (!key || /\s/.test(key)) { process.stderr.write('No key, or the key contains spaces. Nothing saved.\n'); process.exit(1); }
+      const dir = garmin.garminDir();
+      const client = new garmin.GarminClient({ apiKey: key, base: garmin.baseUrl(), dir });
+      await client.token({ force: true });   // verified with Garmin BEFORE it is saved
+      const file = garmin.saveKey(key);
+      process.stderr.write(`Garmin accepted the key. Saved to ${file} (readable only by you).\nThe MCP server now syncs Garmin by itself; to pull now, run \`npx health-export-mcp garmin sync\`.\n`);
+      process.exit(0);
+    } else if (sub === 'sync') {
+      const i = argv.indexOf('--days');
+      const r = await syncGarminNow({ days: i > 0 ? Number(argv[i + 1]) : undefined });
+      out(r); process.exit(r.synced ? 0 : 1);
+    } else if (sub === 'status') {
+      out(garmin.status()); process.exit(0);
+    }
+    process.stderr.write('Usage: health-export-mcp garmin auth | sync [--days N] | status\n');
+    process.exit(2);
+  } catch (e) {
+    process.stderr.write(`Garmin: ${e.message}\n`);
+    process.exit(1);
+  }
 }
 
 // Importable on purpose (tests read TOOLS/SERVER; a future embedder reads handle): the protocol
@@ -626,6 +726,8 @@ if (IS_MAIN) {
     process.exit(0);
   } else if (argv[0] === 'status') {
     statusCommand(argv);
+  } else if (argv[0] === 'garmin') {
+    await garminCommand(argv);
   } else if (argv[0] === 'receive') {
     // Standalone receiver: no MCP stdio, just the LAN listener. receiver.mjs binds 127.0.0.1
     // unless HEALTH_LISTEN_HOST says otherwise, and refuses a non-loopback bind without a token.
@@ -641,4 +743,4 @@ if (IS_MAIN) {
   }
 }
 
-export { TOOLS, SERVER, ANNOTATIONS, WRITE_ANNOTATIONS, REMOVE_ANNOTATIONS, handle };
+export { TOOLS, SERVER, ANNOTATIONS, WRITE_ANNOTATIONS, REMOVE_ANNOTATIONS, handle, syncGarminNow };

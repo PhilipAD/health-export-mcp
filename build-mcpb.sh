@@ -13,7 +13,9 @@ rm -f "$OUT"
 # envelope.mjs (encrypted exports) is a hard import of healthstore.mjs and receiver.mjs since 1.5.
 # normalize.mjs + metric-catalog.mjs (canonical naming and unit table) are hard imports of
 # healthstore.mjs since the cross-source normalisation slice.
-zip -j "$OUT" manifest.json server.mjs healthstore.mjs receiver.mjs events.mjs prompts.mjs demo.mjs envelope.mjs normalize.mjs metric-catalog.mjs >/dev/null
+# garmin.mjs (Garmin Connect through the Personal API) is a hard import of server.mjs and
+# healthstore.mjs since 1.13.
+zip -j "$OUT" manifest.json server.mjs healthstore.mjs receiver.mjs events.mjs prompts.mjs demo.mjs envelope.mjs normalize.mjs metric-catalog.mjs garmin.mjs >/dev/null
 echo "built $OUT ($(du -h "$OUT" | cut -f1)) — contents:"
 unzip -l "$OUT" | awk 'NR>3 && $4 {print "  " $4}' | grep -v '^\s*$' | head
 echo "install: drag $OUT into Claude Desktop → Settings → Extensions"
