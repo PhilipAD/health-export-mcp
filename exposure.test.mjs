@@ -28,6 +28,7 @@ const DOCUMENTED = new Set([
   'health-events-agent.json',    // events an agent logged with add_event (server 1.8.0+)
   'health-tags.json',            // tags the user logged, supplements marked (opt-in in the app)
   'health-check-ins.json',       // morning check-ins, only when the user switched the export on
+  'health-scores.json',          // the app's readiness estimate and training load (opt-in, server 1.15.0+)
   '.health-manifest.json',       // what the phone last wrote: sizes, hashes, times (server 1.8.0+)
   '.health-pair.json',           // pairing gate: a hash of the code, no health data
 ]);

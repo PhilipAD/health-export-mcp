@@ -561,3 +561,95 @@ the export when the destination is encrypted. Not sent over the local network or
 - Every key but `date` is optional. `intentionMet` answers that day's own intention, the next morning.
 - A self-rating, never a measurement: the server's `get_check_ins` says so on every answer, and an
   absent file reads as "not shared", never "felt nothing".
+
+## 18. `health-scores.json` (NEW, visible): the app's readiness estimate and training load (2026-12-02, app 1.31, server 1.15.0, additive, opt-in)
+
+The readiness estimate and training load the iOS app shows on its Today and Training cards, one record
+per local day, so an agent gets the app's own numbers instead of recomputing them from
+https://healthexport.dev/methods/. Derived values: estimates against the person's own baseline, never a
+diagnosis. The raw inputs (HRV, resting heart rate, sleep, respiratory rate, workouts) stay where they
+always were.
+
+- **Opt-in, off by default.** One switch, "Readiness and training load" (Training screen, and Settings >
+  Also send), UserDefaults key `scores.export`. Switching it off removes the file from every destination
+  on the next write, and is part of "Delete all exports".
+- **Where.** iCloud Drive and a picked folder (beside `.health-cache.json`, written after the daily
+  cache so last night is in it, in the destination's codec: encrypted when that destination is); the
+  webhook as the typed document `scores.daily`; the local network receiver as the same document, which
+  it writes back to `health-scores.json`.
+- **File: whole-file replace**, the last 28 days ending today, oldest first. The receiver instead
+  REPLACES the days in `coverage` and keeps older ones (up to 400), so its copy grows a day a day.
+- **Each day is worked out as the card works it out for that day**, from data up to that day only.
+
+```json
+{ "schema": 1, "version": "scores-v1", "app": "1.31", "writtenAt": "2026-12-02T07:20:11Z",
+  "formulas": { "readiness": "readiness-v1", "trainingLoad": "training-load-v1" },
+  "methods": "https://healthexport.dev/methods/",
+  "note": "Estimates from your own data against your own baseline. Not a diagnosis or medical advice.",
+  "coverage": { "fromDay": "2026-11-05", "toDay": "2026-12-02" },
+  "days": [ { "d": "2026-12-02",
+    "readiness": { "formula": "readiness-v1", "status": "estimate", "value": 62, "z": 0.306,
+      "confidence": "high", "confidenceValue": 0.861, "sensitivity": [57, 66],
+      "inputs": [ { "signal": "hrv", "metric": "heart_rate_variability", "unit": "ms", "weight": 0.35,
+        "validDays": 52, "value": 52.4, "baselineMedian": 47.8, "z": 0.611, "contribution": 0.611,
+        "baseline": "mature", "window": { "from": "2026-10-03", "to": "2026-12-01" } } ],
+      "missing": [ { "signal": "wristTemperature", "metric": "apple_sleeping_wrist_temperature",
+        "reason": "calibrating", "validDays": 10, "value": 34.58 } ] },
+    "trainingLoad": { "formula": "training-load-v1", "status": "band", "band": "steady",
+      "changePercent": 12.6, "acute": 282, "chronic": 250.4, "ratio": 1.126, "dayLoad": 360,
+      "ratedWorkouts": 22, "unratedWorkouts": 1, "partial": false,
+      "effortMethods": { "apple": 15, "user": 5, "hrPopulation": 2 }, "unit": "AU", "kind": "estimate",
+      "zones": { "restingHR": 56, "maxHR": 186.2, "maxSource": "age",
+                 "lowerBounds": [121.1, 134.1, 147.1, 160.2, 173.2] } } } ] }
+```
+
+Readiness (`readiness-v1`, methods section 2):
+
+| Field | Meaning |
+|---|---|
+| `status` | `estimate`, or `not_enough_data` with `shortfalls` (`noSleep`, `noCardiac`, `tooFewSignals`, `lowWeight`, `lowConfidence`). No `value` is ever written without an estimate. |
+| `value` | 0 to 100 via the normal CDF of `z`; 50 = the person's usual, not "50% recovered". |
+| `confidence`, `confidenceValue` | `low`/`medium`/`high` and the 0 to 1 value behind it. |
+| `sensitivity` | Lowest and highest value with any one used input left out. |
+| `inputs[]` | Each input used: `signal` (`hrv`, `restingHeartRate`, `sleep`, `respiratoryRate`, `wristTemperature`), the daily-cache `metric`, `unit` (`ms`, `count/min`, `hr`, `degC`; HRV is Apple's SDNN), fixed `weight`, last night's `value`, the 60-day `baselineMedian`, robust `z`, its `contribution` after the readiness mapping, `baseline` maturity, the baseline `window`. |
+| `missing[]` | Each input not used, with `reason`: `noValueLastNight`, `calibrating` (under 14 valid days), `stale`, `implausible`; `value` when there was one. |
+
+Training load (`training-load-v1`, methods section 5):
+
+| Field | Meaning |
+|---|---|
+| `status` | `band`, `building_baseline` (with `historyDays` of the 35 needed and `ratedInChronic`), or `no_workouts`. |
+| `acute`, `chronic` | Mean daily load (effort 1 to 10 x minutes) over the last 7 days, and over the 28 days before them. |
+| `ratio` | `acute / chronic`, absent when `chronic` is 0. Describes training against the person's usual; not an injury predictor. |
+| `band`, `changePercent` | With `status: band`: `wellBelow` (≤ -50%), `below`, `steady` (±20%), `above`, `wellAbove` (≥ +50%). MetricBridge's cut points. |
+| `dayLoad` | That day's own load. |
+| `ratedWorkouts`, `unratedWorkouts`, `partial`, `effortMethods` | Workouts in the 35 days with and without an effort, whether over 30% of the last 7 days' minutes had none, and how many took their effort from the person's rating (`user`), Apple's estimate (`apple`), or heart rate (`hrPersonal`, `hrPopulation`). |
+| `zones` | Heart-rate reserve zones for that day: `restingHR`, `maxHR`, `maxSource` (`age` or `observed`), `lowerBounds` of zones 1 to 5. Absent without a resting heart rate and a maximum. Time in zones per day is the `exertion` key of `health-days.json` (section 5). |
+
+Labels and conventions (added after a review of WHOOP, Oura, Garmin, Polar, Apple Training Load,
+TrainingPeaks and intervals.icu, and of the load literature; sources in the PR):
+
+| Field | Meaning |
+|---|---|
+| `readiness.kind`, `trainingLoad.kind` | Always `estimate`. Not a recovery percentage and not a diagnosis. |
+| `readiness.scale`, `readiness.baselineDays` | How to read the number (50 = usual), and the 60-day baseline. Do not apply another vendor's bands to it. |
+| `inputs[].statistic`, `inputs[].transform` | HRV only: `SDNN` (HealthKit's statistic, never RMSSD) on `ln`. |
+| `trainingLoad.unit` | `AU`, arbitrary units of effort x minutes (UCUM `[arb'U]`). Not TSS, not TRIMP. |
+| `trainingLoad.windows` | `acuteDays` 7, `chronicDays` 28, `chronicEndsDaysBefore` 7, `coupled: false`, rolling means. |
+| `zones.maxFormula`, `zones.method` | How the maximum was set, and the reserve fractions. |
+| `trainingLoad.ewma` | The exponentially weighted convention over the SAME daily loads, for agents that speak it: `atl` (tau 7), `ctl` (tau 42), `tsb` (yesterday's ctl minus atl), `ratio` (atl/ctl, Williams 2017), `k = 1 - exp(-1/tau)`, starting at 0 on the first workout day, `ready` false before 84 days of history. Not shown in the app and not the app's band; the rolling comparison stays the published method. |
+
+FHIR, for a receiver that stores these as Observations: the score is `valueQuantity`, `formula` is
+`method`, each entry of `inputs` is a `component` (and `derivedFrom` the source Observation), and each
+`missing` reason maps to `dataAbsentReason` (`noValueLastNight` to `not-performed`, `calibrating` and
+`stale` to `unknown`, `implausible` to `error`).
+
+**Webhook / LAN document** `scores.daily` (section 10; schema `site/schemas/webhook/v1/daily-scores.json`):
+the file payload without `schema`, `app` and `writtenAt` under `data.scores`, with
+`coverage.mode: "replace_days"`. Sent with a daily run when its content changed, else at most every
+20 hours; "Send these now" and Resend send it regardless. History counts its days.
+
+**Server.** No new tool: `get_health_metrics` answers `metric: "readiness"` and `metric: "training_load"`
+from this file (points per day, an aggregate over the days with a number, and the full records for
+the latest 31 days), `list_metrics` lists both while the file exists, and `get_mcp_status` reports
+`contextFiles.scores`. Absent file: `available: false` naming the switch.

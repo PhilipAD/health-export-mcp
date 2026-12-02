@@ -687,7 +687,7 @@ export async function status() {
     // Additive presence flags for the optional context files, so an agent knows which of the
     // context tools can answer before calling them. Absence means "not exported", never "none".
     contextFiles: DEMO
-      ? { events: true, agentEvents: false, readings: false, manifest: false, profile: true, sessions: true, cycles: true, days: true, sources: false, strength: true, tags: true }
+      ? { events: true, agentEvents: false, readings: false, manifest: false, profile: true, sessions: true, cycles: true, days: true, sources: false, strength: true, tags: true, scores: false }
       : {
           // Either events file: the app's health-events.json or the agent's health-events-agent.json.
           events: !!ev.loadEventsFile() || fileExists(ev.AGENT_EVENTS_FILE),
@@ -708,6 +708,9 @@ export async function status() {
           strength: fileExists(ev.STRENGTH_FILE),
           // health-tags.json (contract section 15): opt-in in the app, so false is the default.
           tags: fileExists(ev.TAGS_FILE),
+          // health-scores.json (contract section 18): the app's readiness estimate and training load,
+          // opt-in in the app. Read through get_health_metrics as readiness and training_load.
+          scores: fileExists(SCORES_FILE),
         },
     // Additive: true when daily points carry src/by or health-sources.json exists, so an agent
     // knows before calling resolve_metric whether per-source disagreement is visible in this export.
@@ -745,6 +748,7 @@ export const DATA_FILES = [
   'health-strength.json',
   'health-tags.json',
   'health-check-ins.json',
+  'health-scores.json',
 ];
 
 /** The files that ARE the export: `stale` is judged on these alone (contract section 10.1).
@@ -1278,7 +1282,7 @@ export async function listMetrics() {
   // reports the lock correctly, which made the inconsistency worse.
   assertUnlocked();
   const metrics = await loadMetrics();
-  return Object.entries(metrics).map(([name, m]) => ({
+  const list = Object.entries(metrics).map(([name, m]) => ({
     name,
     unit: m.unit || '',
     cumulative: !!m.cumulative,
@@ -1286,7 +1290,27 @@ export async function listMetrics() {
     firstDate: m.daily?.[0]?.d || null,
     lastDate: m.daily?.[m.daily.length - 1]?.d || null,
     latest: m.daily?.[m.daily.length - 1]?.v ?? null,
-  })).sort((a, b) => a.name.localeCompare(b.name));
+  }));
+  // The app's own estimates, while health-scores.json exists (ask get_health_metrics by these names).
+  const scores = loadScoresFile();
+  if (scores) {
+    const days = scores.days.filter((d) => d && typeof d.d === 'string').sort((a, b) => a.d.localeCompare(b.d));
+    for (const kind of Object.keys(SCORE_METRICS)) {
+      if (metrics[kind]) continue;
+      list.push({
+        name: kind,
+        unit: kind === 'readiness' ? 'score' : 'load',
+        cumulative: false,
+        days: days.length,
+        firstDate: days[0]?.d ?? null,
+        lastDate: days.at(-1)?.d ?? null,
+        latest: days.length ? scorePoint(kind, days.at(-1)).v : null,
+        source: SCORES_FILE,
+        estimate: true,
+      });
+    }
+  }
+  return list.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 const AGGREGATIONS = new Set(['sum', 'avg', 'min', 'max', 'latest']);
@@ -1327,6 +1351,77 @@ function bpReadings(points, gran) {
   };
 }
 
+// ---- The app's own estimates (health-scores.json, contract section 18) ----
+// Readiness and training load as the iOS app works them out, one record per day, opt-in in the app.
+// Exposed through get_health_metrics as two named series, `readiness` and `training_load`, so the
+// tool count stays what it is; list_metrics lists them while the file exists.
+export const SCORES_FILE = 'health-scores.json';
+export const SCORE_METRICS = { readiness: 'readiness', training_load: 'training_load' };
+const SCORE_ALIASES = { readiness: 'readiness', readiness_estimate: 'readiness', training_load: 'training_load', trainingload: 'training_load', load: 'training_load' };
+const SCORES_NOTE = "The MetricBridge app's own daily estimates, worked out on the iPhone exactly as its cards show them, against this person's own baseline: estimates, not a diagnosis or medical advice. Readiness 50 means at their usual, not 50% recovered. The acute:chronic load ratio describes training against their own usual and is not an injury predictor. Load is in AU (effort 1 to 10 x minutes), not TSS; the rolling 7 vs 28-day numbers are the app's published method, and atl/ctl/tsb (exponentially weighted, tau 7 and 42 days, over the same loads) are an industry convention the app does not show, settled only when ewmaReady is true. Each day lists the inputs used and the inputs missing, with the reason. Method: https://healthexport.dev/methods/";
+const SCORES_DAYS_CAP = 31;
+
+export function loadScoresFile() {
+  if (DEMO) return null;
+  const raw = readJSONCached(path.join(DATA_DIR, SCORES_FILE), null);
+  return raw && typeof raw === 'object' && Array.isArray(raw.days) ? raw : null;
+}
+
+/** The canonical score series a metric name asks for, or null when it names something else. */
+export function scoreMetricName(name) {
+  if (typeof name !== 'string') return null;
+  const key = name.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  return Object.hasOwn(SCORE_ALIASES, key) ? SCORE_ALIASES[key] : null;
+}
+
+const scorePoint = (kind, day) => {
+  if (kind === 'readiness') {
+    const r = day.readiness || {};
+    return { d: day.d, v: r.status === 'estimate' && Number.isFinite(r.value) ? r.value : null,
+             status: r.status ?? null, ...(r.confidence && { confidence: r.confidence }) };
+  }
+  const l = day.trainingLoad || {};
+  return { d: day.d, v: Number.isFinite(l.acute) ? l.acute : null, chronic: l.chronic ?? null,
+           ratio: l.ratio ?? null, status: l.status ?? null, ...(l.band && { band: l.band }),
+           // The exponentially weighted convention over the same loads (CTL/ATL/TSB), when the app sent it.
+           ...(l.ewma && { atl: l.ewma.atl ?? null, ctl: l.ewma.ctl ?? null, tsb: l.ewma.tsb ?? null, ewmaReady: l.ewma.ready === true }) };
+};
+
+/** One score series for get_health_metrics, or available:false naming the switch. */
+function scoresAnswer(kind, { start, end, aggregation }) {
+  const file = loadScoresFile();
+  if (!file) {
+    return { [kind]: { available: false, file: SCORES_FILE,
+      reason: `${kind} comes from ${SCORES_FILE}, which this export does not have. It appears when the user switches on "Readiness and training load" in the MetricBridge iOS app (on the Training screen, or Settings > Also send for the local network); it is off by default. The raw inputs (heart_rate_variability, resting_heart_rate, sleep_analysis, respiratory_rate, workouts) are still here.` } };
+  }
+  const all = file.days.filter((d) => d && typeof d.d === 'string').sort((a, b) => a.d.localeCompare(b.d));
+  const days = all.filter((d) => inRange(d.d, start, end));
+  const points = days.map((d) => scorePoint(kind, d));
+  const values = points.map((p) => p.v).filter((v) => v !== null);
+  const how = aggregation && aggregation !== 'sum' ? aggregation : 'avg';
+  const key = kind === 'readiness' ? 'readiness' : 'trainingLoad';
+  const detail = days.slice(-SCORES_DAYS_CAP).map((d) => ({ d: d.d, ...d[key] }));
+  return { [kind]: {
+    available: true,
+    source: SCORES_FILE,
+    estimate: true,
+    unit: kind === 'readiness' ? 'score (0 to 100, 50 = your usual)' : 'load (effort 1 to 10 x minutes), mean per day over the last 7 days',
+    formula: file.formulas?.[key] ?? null,
+    version: file.version ?? null,
+    writtenAt: file.writtenAt ?? null,
+    granularity: 'day',
+    points,
+    aggregate: values.length ? aggregate(values, how, false) : null,
+    aggregation: how,
+    ...(aggregation === 'sum' && { aggregationAdjusted: 'A daily estimate is not summed; the mean was returned instead.' }),
+    pointsInRange: points.length,
+    days: detail,
+    ...(days.length > detail.length && { daysNote: `${days.length} days in range; the full record (inputs, missing inputs, zones) is listed for the ${detail.length} most recent. Narrow start/end for older ones.` }),
+    coverage: { firstDate: all[0]?.d ?? null, lastDate: all.at(-1)?.d ?? null, days: all.length },
+    note: SCORES_NOTE,
+  } };
+}
+
 export async function getHealthMetrics({ metric, start, end, aggregation, granularity, limit, filterDays, detail, _excludeDays } = {}) {
   assertUnlocked();
   // The tool schema declares an enum and nothing enforced it, so `aggregation:"median"` fell through
@@ -1359,6 +1454,13 @@ export async function getHealthMetrics({ metric, start, end, aggregation, granul
   }
 
   const metrics = await loadMetrics();
+  // The app's own readiness estimate and training load (health-scores.json), by name only: a bare
+  // call stays the cache's metrics. A cache metric of the same name, should one ever exist, wins.
+  const score = metric && !metrics[metric] ? scoreMetricName(metric) : null;
+  if (score) {
+    if (filterSet) throw new Error('filterDays is not supported for readiness and training_load; pass start/end instead.');
+    return scoresAnswer(score, { start, end, aggregation });
+  }
   let resolvedFrom = null;
   if (metric) ({ name: metric, resolvedFrom } = resolveMetricName(metrics, metric));
   const names = metric ? [metric] : Object.keys(metrics);
