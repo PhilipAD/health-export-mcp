@@ -35,6 +35,7 @@ import { isEnvelope, openEnvelope, configuredPassphrase, EnvelopeError } from '.
 // Canonical metric naming and unit table (FR cross-source normalisation): lets the data tools
 // accept "steps", "StepCount" or "HKQuantityTypeIdentifierStepCount" for step_count.
 import * as norm from './normalize.mjs';
+import * as garmin from './garmin.mjs';
 
 // The folder the MetricBridge iOS app exports to, as iCloud Drive mirrors it on a Mac signed in to
 // the same Apple Account.
@@ -268,8 +269,36 @@ export async function loadMetrics() {
     const { _meta, ...rest } = raw;
     viewCache = { raw, view: Object.assign(Object.create(null), meta === undefined ? raw : rest) };
   }
-  return viewCache.view;
+  return withGarmin(viewCache.view);
 }
+
+// ---- Garmin Connect (garmin.mjs) ----
+// Garmin joins only what the agent READS: nothing is written into the export folder. Off in demo
+// mode, off while pairing is locked (loadMetrics/loadWorkouts return before this), and a no-op
+// until Garmin has been synced on this machine, so an install that never uses it reads exactly
+// what it always did.
+let garminView = { base: null, cache: null, view: null };
+function withGarmin(view) {
+  if (DEMO || process.env.HEALTH_GARMIN === '0') return view;
+  const cache = garmin.loadCache(garmin.garminDir());
+  if (!cache) return view;
+  if (garminView.base === view && garminView.cache === cache) return garminView.view;
+  const merged = garmin.mergeDaily(view, garmin.dailyFromCache(cache));
+  garminView = { base: view, cache, view: merged };
+  return merged;
+}
+let garminWorkouts = { base: null, cache: null, list: null };
+function workoutsWithGarmin(list) {
+  if (DEMO || process.env.HEALTH_GARMIN === '0') return list;
+  const cache = garmin.loadCache(garmin.garminDir());
+  if (!cache) return list;
+  if (garminWorkouts.base === list && garminWorkouts.cache === cache) return garminWorkouts.list;
+  const fromGarmin = Object.values(cache.activities ?? {}).map(garmin.workoutFromActivity).filter(Boolean);
+  const merged = fromGarmin.length ? garmin.dedupWorkouts([...(Array.isArray(list) ? list : []), ...fromGarmin]) : list;
+  garminWorkouts = { base: list, cache, list: merged };
+  return merged;
+}
+export const garminSynced = () => !DEMO && process.env.HEALTH_GARMIN !== '0' && !!garmin.loadCache(garmin.garminDir());
 
 /// The prototype-less view of the last parsed cache, keyed on the parsed object's identity so it is
 /// invalidated exactly when `readJSONCached` re-reads the file.
@@ -393,7 +422,7 @@ export function recomputeOf(name, points, rangeStart, rangeEnd, explicitStart) {
 export async function loadWorkouts() {
   if (!pairing().ok) return [];
   if (DEMO) return demoData().workouts;
-  return readJSONCached(path.join(DATA_DIR, '.health-workouts-cache.json'), []);
+  return workoutsWithGarmin(readJSONCached(path.join(DATA_DIR, '.health-workouts-cache.json'), []));
 }
 
 export function sourceLabel() {
@@ -598,6 +627,9 @@ export async function status() {
     locked: p.required && !p.ok,
     // Additive: true when the app sealed the export with a passphrase (and this server opened it).
     encrypted: encryptionStatus().encrypted,
+    // Garmin Connect through the Personal API (garmin.mjs): configured, last sync, coverage. Absent
+    // in demo mode. Never touches the network; the server's background sync does that.
+    ...(!DEMO && { garmin: garmin.status() }),
     note: (p.required && !p.ok)
       ? 'Locked: set PAIRING_SECRET to the code shown in the iOS app (Settings → Agent pairing → scan/paste).'
       : undefined,
@@ -1775,7 +1807,7 @@ export async function getWorkouts({ activityType, start, end, limit, cursor } = 
   start = assertDay(start, 'start');
   end = assertDay(end, 'end');
   if (start && end && start > end) throw new Error(`start (${start}) is after end (${end})`);
-  if (!DEMO && !fileExists(WORKOUTS_FILE)) {
+  if (!DEMO && !fileExists(WORKOUTS_FILE) && !garminSynced()) {
     return {
       available: false,
       note: `No ${WORKOUTS_FILE} found beside the daily cache. It appears once the iOS app exports workouts. Absence means workouts were not exported, not that none happened.`,
@@ -1900,7 +1932,8 @@ export async function resolveMetric({ name, value, unit } = {}) {
     ...(present && present[row.id] && (present[row.id].unit || '') !== row.unit && {
       unitMismatch: `The export stores this metric in "${present[row.id].unit || ''}", not the canonical "${row.unit}". Values are served exactly as stored; nothing was converted.`,
     }),
-    ...(row.id === 'heart_rate_variability' && { measureNote: 'SDNN in milliseconds, as Apple Health records it. Not comparable with RMSSD values from other devices.' }),
+    ...(row.id === 'heart_rate_variability' && { measureNote: 'SDNN in milliseconds, as Apple Health records it. Not comparable with RMSSD (heart_rate_variability_rmssd).' }),
+    ...(row.id === 'heart_rate_variability_rmssd' && { measureNote: 'RMSSD in milliseconds: Apple Health on iOS 27 and later, and Garmin\'s overnight HRV. Not comparable with SDNN (heart_rate_variability); never mix the two in one trend.' }),
     sourceMerge,
     ...(sources && { sources }),
     ...(lockedNote && { lockedNote }),

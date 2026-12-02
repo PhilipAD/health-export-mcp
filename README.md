@@ -248,6 +248,26 @@ Wellness-scoped and end-user-directed; no clinical or HIPAA work.
 
 ---
 
+## Garmin Connect, live
+
+Garmin, Strava and Apple Health each hold part of the picture, and an agent stitching them together has to decide which copy of a run counts. Since 1.13 the server reads Garmin Connect directly, through **Garmin's official [Personal API](https://developer.garmin.com/gc-developer-program/personal/)**, and merges it with your Apple Health export so every tool sees one picture.
+
+1. Sign in to Garmin Connect on the web, open **Settings > Personal API** and create a key (Garmin shows it once; it lasts 30 days to a year and you can delete it at any time).
+2. Run `npx health-export-mcp garmin auth` and paste it at the hidden prompt. The server checks it with Garmin before saving it, owner-only, where Garmin's own `gc-personal` tool keeps it.
+3. Restart your MCP client. The server syncs the last 90 days in the background, then refreshes every 6 hours while it runs. `npx health-export-mcp garmin sync --days 30` pulls on demand; `get_mcp_status` shows the last sync.
+
+What you get, and the rules:
+
+- **Apple Health wins.** Garmin fills only days your Apple Health export has nothing for (each such day carries `src: "Garmin Connect"`), so a Garmin Connect that also syncs into Apple Health is never counted twice.
+- **One workout, not three.** Garmin activities join `get_workouts` under the app's duplicate rule: same activity type, overlapping by at least half of the shorter one, from different sources. The run your watch, Strava and Garmin all recorded is one record; the other copies sit under `alsoRecordedBy`, each with its `source`.
+- **RMSSD stays RMSSD.** Garmin's overnight HRV is RMSSD, so it is `heart_rate_variability_rmssd` (the same metric Apple Health writes on iOS 27), never mixed into Apple's SDNN `heart_rate_variability`.
+- **Garmin-only measures** are named for what they are: `garmin_body_battery_high`, `garmin_body_battery_low`, `garmin_stress_avg`, `garmin_intensity_minutes`, `garmin_hrv_weekly_avg`, `garmin_sleep_score`.
+- **Local.** The key and the synced cache live in `~/.config` on your computer, owner-only, never in the iCloud folder and never on any server of ours. Location, profile and social fields are dropped before anything is stored. `HEALTH_GARMIN=0` ignores Garmin entirely.
+
+Garmin's Personal API is for one person's own data in their own tools, which is exactly this setup. Read the terms Garmin shows when you create the key: they are yours to accept.
+
+**Strava** is deliberately not read live. Strava's API Policy (2026, sections 5.3 and 5.16) forbids any MCP server other than Strava's own from exposing Strava data, and forbids putting it into an AI's context. Two ways that stay inside the rules: Strava's official MCP, if you subscribe, next to this server; and the app's **Settings > Past workouts** import of your Strava account export, which is your file, not API data.
+
 ## Privacy & security
 
 The one non-health thing the server reads from the export is `_meta.license`, a marker the app writes
@@ -259,7 +279,7 @@ adds nothing. No network call is involved and nothing is sent anywhere.
 - **Local-first.** It runs on your machine over stdio. There is **no developer server** in the path.
 - **Optional pairing.** Set `PAIRING_SECRET` to the code the iOS app shows (Settings → Agent pairing) to gate access.
 - **Encrypted exports (optional).** If you switch on Export encryption in the iOS app, set `HEALTH_EXPORT_PASSPHRASE` (or `HEALTH_EXPORT_PASSPHRASE_FILE`) to the same passphrase and the server decrypts on your machine. See [Encrypted exports](#encrypted-exports).
-- **No telemetry.** The server makes no network requests. `get_mcp_status` always includes one static link to the companion app's website (and its App Store page), so the bridge is attributable back to install. Both links carry fixed campaign labels (`utm_source=mcp`, `utm_medium=agent-tool`, `utm_campaign=mcp-unlock`; `ct=mcpserver`, `ppid=…`) that are identical for every user and contain nothing about you or your data; they only count if you choose to open one.
+- **No telemetry.** The server makes no network requests of its own. The one exception is opt-in: once you save a Garmin Personal API key (see [Garmin Connect, live](#garmin-connect-live)), it calls Garmin's official API with your key, and nothing else. `get_mcp_status` always includes one static link to the companion app's website (and its App Store page), so the bridge is attributable back to install. Both links carry fixed campaign labels (`utm_source=mcp`, `utm_medium=agent-tool`, `utm_campaign=mcp-unlock`; `ct=mcpserver`, `ppid=…`) that are identical for every user and contain nothing about you or your data; they only count if you choose to open one.
 - **Auditable.** Zero runtime dependencies, about 4,000 lines of plain ES modules and no build step: what's on npm is what's in this repo, and npm provenance links each tarball to the commit and workflow that built it.
 - **Signed releases.** Hosted artifacts are minisign-signed and checksummed, see [Verifying releases](#verifying-releases).
 

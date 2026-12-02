@@ -60,11 +60,13 @@ test('AC1: the table holds 189 HealthKit metrics plus the derived CGM metrics, i
   const rows = norm.CANONICAL;
   const ids = Object.keys(rows);
   // Uniqueness must be checked on the ARRAY: the keyed object would silently collapse duplicates.
-  const { METRIC_CATALOG } = await import('./metric-catalog.mjs');
-  const arrayIds = METRIC_CATALOG.map((r) => r[0]);
-  assert.equal(new Set(arrayIds).size, arrayIds.length, 'duplicate ids in METRIC_CATALOG');
+  const { METRIC_CATALOG, NEWER_OS_METRICS } = await import('./metric-catalog.mjs');
+  const arrayIds = [...METRIC_CATALOG, ...NEWER_OS_METRICS].map((r) => r[0]);
+  assert.equal(new Set(arrayIds).size, arrayIds.length, 'duplicate ids in METRIC_CATALOG + NEWER_OS_METRICS');
   assert.equal(arrayIds.length, ids.length);
-  assert.equal(ids.filter((id) => rows[id].hk).length, 189);
+  // 189 HealthKit types on every supported iOS; RMSSD (iOS 27) is canonical but outside the advertised 194.
+  assert.equal(METRIC_CATALOG.filter((r) => r[1]).length, 189);
+  assert.deepEqual(NEWER_OS_METRICS.map((r) => r[0]), ['heart_rate_variability_rmssd']);
   assert.ok(rows.glucose_time_in_range_pct && rows.glucose_time_in_range_pct.hk === '');
   assert.equal(rows.blood_oxygen_saturation.unit, '%');
   assert.equal(rows.walking_running_distance.unit, 'm');
@@ -121,10 +123,11 @@ test('AC2: a word naming several metrics is ambiguous and never resolved', () =>
 });
 
 test('AC2: a different measure is refused with the reason, not aliased', () => {
+  // RMSSD is its own metric (iOS 27, Garmin's overnight HRV): it resolves there, never to SDNN.
   const r = norm.lookup('RMSSD');
-  assert.equal(r.status, 'not_equivalent');
-  assert.equal(r.nearest, 'heart_rate_variability');
-  assert.match(r.reason, /SDNN/);
+  assert.equal(r.status, 'resolved');
+  assert.equal(r.metric, 'heart_rate_variability_rmssd');
+  assert.equal(norm.lookup('hrv').metric, 'heart_rate_variability');
   assert.equal(norm.lookup('active minutes').status, 'not_equivalent');
 });
 
@@ -242,7 +245,8 @@ test('AC4: get_structured_export resolves aliases and collapses two spellings of
 
 test('AC4: ambiguous, not-equivalent and absent names still fail as "unknown metric", with the reason', async () => {
   await assert.rejects(() => store.getHealthMetrics({ metric: 'calories' }), /unknown metric "calories" \("calories" could mean .*present in this export: active_energy/);
-  await assert.rejects(() => store.getTrends({ metric: 'rmssd' }), /unknown metric "rmssd" .*SDNN/);
+  // RMSSD is its own metric now (iOS 27, Garmin), so asking for it never silently returns SDNN.
+  await assert.rejects(() => store.getTrends({ metric: 'rmssd' }), /unknown metric "rmssd" .*heart_rate_variability_rmssd/);
   await assert.rejects(() => store.getHealthMetrics({ metric: 'vo2max' }), /unknown metric "vo2max" .*"vo2_max", which this export does not contain/);
   await assert.rejects(() => store.getStructuredExport({ metrics: ['steps', 'distance'] }), /unknown metric "distance"/);
   await assert.rejects(() => store.correlateMetrics({ metricA: 'steps', metricB: 'nope' }), /unknown metricB "nope"/);
@@ -296,8 +300,11 @@ test('AC5: ambiguous, not-equivalent, unknown and export-only names answer hones
   assert.deepEqual(amb.candidates.map((c) => [c.metric, c.inExport]),
     [['active_energy', true], ['basal_energy_burned', false], ['dietary_energy', false]]);
   const ne = await store.resolveMetric({ name: 'rmssd' });
-  assert.equal(ne.status, 'not_equivalent');
-  assert.equal(ne.inExport, true);   // the NEAREST metric (SDNN) is present; the measure asked for is not
+  assert.equal(ne.resolved, true);
+  assert.equal(ne.metric, 'heart_rate_variability_rmssd');   // its own metric, never SDNN
+  assert.equal(ne.inExport, false);                         // this fixture has SDNN only
+  const tc = await store.resolveMetric({ name: 'total_calories' });
+  assert.equal(tc.status, 'not_equivalent');
   const unk = await store.resolveMetric({ name: 'stepz' });
   assert.equal(unk.status, 'unknown');
   const own = await store.resolveMetric({ name: 'custom_score' });
