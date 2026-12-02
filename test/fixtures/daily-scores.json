@@ -1,0 +1,82 @@
+{
+  "type": "scores.daily",
+  "schema": 1,
+  "id": "msg_3f1c9a72-5d4e-4b8a-a0c6-2e9b7d1f4a58",
+  "app": "1.31",
+  "sentAt": "2026-12-02T07:20:11Z",
+  "data": {
+    "metrics": [],
+    "scores": {
+      "version": "scores-v1",
+      "formulas": { "readiness": "readiness-v1", "trainingLoad": "training-load-v1" },
+      "methods": "https://healthexport.dev/methods/",
+      "note": "Estimates from your own data against your own baseline. Not a diagnosis or medical advice.",
+      "coverage": { "fromDay": "2026-12-01", "toDay": "2026-12-02", "mode": "replace_days" },
+      "days": [
+        {
+          "d": "2026-12-01",
+          "readiness": {
+            "formula": "readiness-v1",
+            "status": "not_enough_data",
+            "confidenceValue": 0.312,
+            "shortfalls": ["noSleep", "lowWeight", "lowConfidence"],
+            "inputs": [
+              { "signal": "hrv", "metric": "heart_rate_variability", "unit": "ms", "weight": 0.35, "validDays": 52,
+                "value": 41.3, "baselineMedian": 47.8, "z": -0.912, "contribution": -0.912, "baseline": "mature",
+                "window": { "from": "2026-10-02", "to": "2026-11-30" } }
+            ],
+            "missing": [
+              { "signal": "restingHeartRate", "metric": "resting_heart_rate", "reason": "noValueLastNight", "validDays": 55 },
+              { "signal": "sleep", "metric": "sleep_analysis", "reason": "noValueLastNight", "validDays": 54 },
+              { "signal": "respiratoryRate", "metric": "respiratory_rate", "reason": "noValueLastNight", "validDays": 50 },
+              { "signal": "wristTemperature", "metric": "apple_sleeping_wrist_temperature", "reason": "calibrating", "validDays": 9, "value": 34.61 }
+            ]
+          },
+          "trainingLoad": {
+            "formula": "training-load-v1", "status": "band", "band": "steady", "changePercent": 8.4,
+            "acute": 271.4, "chronic": 250.4, "ratio": 1.084, "dayLoad": 0,
+            "ratedWorkouts": 21, "unratedWorkouts": 1, "partial": false,
+            "effortMethods": { "apple": 14, "user": 5, "hrPopulation": 2 },
+            "zones": { "restingHR": 56, "maxHR": 186.2, "maxSource": "age", "lowerBounds": [121.1, 134.1, 147.1, 160.2, 173.2] }
+          }
+        },
+        {
+          "d": "2026-12-02",
+          "readiness": {
+            "formula": "readiness-v1",
+            "status": "estimate",
+            "value": 62,
+            "z": 0.306,
+            "confidence": "high",
+            "confidenceValue": 0.861,
+            "sensitivity": [57, 66],
+            "inputs": [
+              { "signal": "hrv", "metric": "heart_rate_variability", "unit": "ms", "weight": 0.35, "validDays": 52,
+                "value": 52.4, "baselineMedian": 47.8, "z": 0.611, "contribution": 0.611, "baseline": "mature",
+                "window": { "from": "2026-10-03", "to": "2026-12-01" } },
+              { "signal": "restingHeartRate", "metric": "resting_heart_rate", "unit": "count/min", "weight": 0.25, "validDays": 55,
+                "value": 55, "baselineMedian": 56, "z": -0.5, "contribution": 0.5, "baseline": "mature",
+                "window": { "from": "2026-10-03", "to": "2026-12-01" } },
+              { "signal": "sleep", "metric": "sleep_analysis", "unit": "hr", "weight": 0.2, "validDays": 54,
+                "value": 6.92, "baselineMedian": 7.25, "z": -0.44, "contribution": -0.44, "baseline": "mature",
+                "window": { "from": "2026-10-03", "to": "2026-12-01" } },
+              { "signal": "respiratoryRate", "metric": "respiratory_rate", "unit": "count/min", "weight": 0.1, "validDays": 50,
+                "value": 14.8, "baselineMedian": 14.9, "z": -0.1, "contribution": -0, "baseline": "mature",
+                "window": { "from": "2026-10-03", "to": "2026-12-01" } }
+            ],
+            "missing": [
+              { "signal": "wristTemperature", "metric": "apple_sleeping_wrist_temperature", "reason": "calibrating", "validDays": 10, "value": 34.58 }
+            ]
+          },
+          "trainingLoad": {
+            "formula": "training-load-v1", "status": "band", "band": "steady", "changePercent": 12.6,
+            "acute": 282, "chronic": 250.4, "ratio": 1.126, "dayLoad": 360,
+            "ratedWorkouts": 22, "unratedWorkouts": 1, "partial": false,
+            "effortMethods": { "apple": 15, "user": 5, "hrPopulation": 2 },
+            "zones": { "restingHR": 56, "maxHR": 186.2, "maxSource": "age", "lowerBounds": [121.1, 134.1, 147.1, 160.2, 173.2] }
+          }
+        }
+      ]
+    }
+  }
+}

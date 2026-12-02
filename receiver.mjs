@@ -346,9 +346,13 @@ function writeWorkouts(dir, doc, passphrase = configuredPassphrase(), sealFresh 
 //   events            -> health-events.json   whole-state replace {schema, app, writtenAt, events}
 //   timezone.changes  -> health-days.json     whole-state replace {schema, writtenAt, currentTz, changes, note}
 //   sleep.sessions    -> health-sessions.json replace exactly the waking days in data.coverage
+//   scores.daily      -> health-scores.json   replace exactly the days in data.scores.coverage (1.15+)
 // Before 1.12 a LAN user had none of these, whatever the app's switches said.
 export const EVENTS_TYPE = 'events', TIMEZONES_TYPE = 'timezone.changes', SESSIONS_TYPE = 'sleep.sessions';
 export const EVENTS_FILE = 'health-events.json', DAYS_FILE = 'health-days.json', SESSIONS_FILE = 'health-sessions.json';
+export const SCORES_TYPE = 'scores.daily', SCORES_FILE = 'health-scores.json';
+// A year and a bit of day records: the app sends 28 at a time, so the file grows by a day a day.
+const MAX_SCORE_DAYS = 400;
 const CTX_KEY = /^[A-Za-z][A-Za-z0-9_]{0,40}$/;
 const MAX_CTX_ITEMS = 50000, MAX_CTX_DEPTH = 5, MAX_CTX_STRING = 500;
 
@@ -402,22 +406,43 @@ export function sessionsFile(existing, doc) {
   return { schema: 1, app: appOf(doc), writtenAt: isoNow(), sessions };
 }
 
+/// scores.daily merged into the existing health-scores.json payload: the app's readiness estimate and
+/// training load, one record per day. Days inside data.scores.coverage are replaced (an estimate moves
+/// as late data lands), older days are kept, so the file holds more history than one document carries.
+export function scoresFile(existing, doc) {
+  const sc = doc?.data?.scores;
+  const cov = sc?.coverage;
+  if (!sc || typeof sc !== 'object' || !Array.isArray(sc.days) || !cov
+      || !DAY_RE.test(cov.fromDay ?? '') || !DAY_RE.test(cov.toDay ?? '') || cov.fromDay > cov.toDay) return null;
+  const inRange = (d) => typeof d === 'string' && d >= cov.fromDay && d <= cov.toDay;
+  // Each day cleaned from depth 0: a readiness input's window sits five levels below the document.
+  const incoming = sc.days.slice(0, MAX_SCORE_DAYS).map((d) => cleanContext(d, 0))
+    .filter((d) => d && DAY_RE.test(d.d ?? '') && inRange(d.d));
+  const kept = (Array.isArray(existing?.days) ? existing.days : []).filter((d) => d && DAY_RE.test(d.d ?? '') && !inRange(d.d));
+  const days = [...kept, ...incoming].sort((a, b) => a.d.localeCompare(b.d)).slice(-MAX_SCORE_DAYS);
+  const header = cleanContext({ version: sc.version, formulas: sc.formulas, methods: sc.methods, note: sc.note }, 1);
+  return { schema: 1, app: appOf(doc), writtenAt: isoNow(), ...header,
+           coverage: { fromDay: days[0]?.d ?? cov.fromDay, toDay: days.at(-1)?.d ?? cov.toDay }, days };
+}
+
 /// Write one context document. Returns the count stored, or throws a 400 for a body of the right type
 /// but the wrong shape.
 function writeContext(dir, doc, passphrase = configuredPassphrase(), sealFresh = false) {
-  const file = path.join(dir, doc.type === EVENTS_TYPE ? EVENTS_FILE : doc.type === TIMEZONES_TYPE ? DAYS_FILE : SESSIONS_FILE);
+  const file = path.join(dir, doc.type === EVENTS_TYPE ? EVENTS_FILE : doc.type === TIMEZONES_TYPE ? DAYS_FILE
+    : doc.type === SCORES_TYPE ? SCORES_FILE : SESSIONS_FILE);
   fs.mkdirSync(dir, { recursive: true });
   const base = readMergeBase(file, null, passphrase);
-  const out = doc.type === EVENTS_TYPE ? eventsFile(doc) : doc.type === TIMEZONES_TYPE ? daysFile(doc) : sessionsFile(base.value, doc);
+  const out = doc.type === EVENTS_TYPE ? eventsFile(doc) : doc.type === TIMEZONES_TYPE ? daysFile(doc)
+    : doc.type === SCORES_TYPE ? scoresFile(base.value, doc) : sessionsFile(base.value, doc);
   if (!out) { const e = new Error(`${doc.type}: unexpected body`); e.status = 400; throw e; }
   const text = sealOutput(base.sealedLike, JSON.stringify(out, null, 2), passphrase, sealFresh);
   if (Buffer.byteLength(text) > MAX_CACHE_FILE) throw new Error(`${doc.type} would exceed the size ceiling`);
   atomicWrite(file, text);
-  const n = (out.events || out.changes || out.sessions || []).length;
+  const n = (out.events || out.changes || out.sessions || out.days || []).length;
   log(`${doc.type} -> ${n} in ${file}`);
   return n;
 }
-const CONTEXT_TYPES = new Set([EVENTS_TYPE, TIMEZONES_TYPE, SESSIONS_TYPE]);
+const CONTEXT_TYPES = new Set([EVENTS_TYPE, TIMEZONES_TYPE, SESSIONS_TYPE, SCORES_TYPE]);
 
 function writeStrength(dir, doc, passphrase = configuredPassphrase(), sealFresh = false) {
   const file = path.join(dir, STRENGTH_FILE);
