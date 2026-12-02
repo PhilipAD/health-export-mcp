@@ -320,15 +320,39 @@ export function workoutFromActivity(a) {
   put('anaerobicTrainingEffect', round(num(a.anaerobicTrainingEffect), 1));
   put('vo2Max', round(num(a.vO2MaxValue), 1));
   if (a.manualActivity === true || a.isManualActivity === true) w.manual = true;
+  // Everything else Garmin recorded for the activity, verbatim (heart-rate and power zones, cadence,
+  // running dynamics, splits, training effect labels, strength sets, swim and dive metrics), minus
+  // the private fields trimActivity drops: nothing measured is held back from the agent.
+  const rest = {};
+  for (const [k, v] of Object.entries(trimActivity(a))) {
+    if (v == null || GARMIN_TOP.has(k)) continue;
+    if (Array.isArray(v) && !v.length) continue;
+    rest[k] = v;
+  }
+  const at = a.activityType && typeof a.activityType === 'object' ? a.activityType : null;
+  if (at?.typeId != null) rest.activityTypeId = at.typeId;
+  if (at?.parentTypeId != null) rest.parentActivityTypeId = at.parentTypeId;
+  if (Object.keys(rest).length) w.garmin = rest;
   return w;
 }
+// Fields already promoted to the workout record's own keys.
+const GARMIN_TOP = new Set(['activityId', 'activityName', 'startTimeLocal', 'startTimeGMT', 'activityType', 'duration', 'distance',
+  'calories', 'averageHR', 'maxHR', 'elevationGain', 'avgPower', 'averageRunningCadenceInStepsPerMinute', 'activityTrainingLoad',
+  'aerobicTrainingEffect', 'anaerobicTrainingEffect', 'vO2MaxValue', 'manualActivity', 'isManualActivity']);
 
 /** Metric name -> { unit, cumulative, title } for every metric this module can produce. The first
- *  group are the export's own metrics (Garmin fills gaps); the garmin_* ones exist only in Garmin. */
+ *  group are the export's own metrics (Garmin fills days Apple Health lacks); the garmin_* ones exist
+ *  only in Garmin. Every measured number in Garmin's daily summary, HRV, sleep and weigh-in records
+ *  has a metric here; categorical metadata travels with each day as `x` (see dailyFromCache). */
+const g_ = (unit, title, cumulative = false) => ({ unit, cumulative, title });
 export const GARMIN_METRICS = {
+  // Apple Health metrics Garmin can fill.
   step_count: { unit: 'count', cumulative: true },
+  walking_running_distance: { unit: 'm', cumulative: true },
   active_energy: { unit: 'kcal', cumulative: true },
   basal_energy_burned: { unit: 'kcal', cumulative: true },
+  dietary_energy: { unit: 'kcal', cumulative: true },
+  dietary_water: { unit: 'mL', cumulative: true },
   flights_climbed: { unit: 'count', cumulative: true },
   resting_heart_rate: { unit: 'count/min', cumulative: false },
   respiratory_rate: { unit: 'count/min', cumulative: false },
@@ -337,60 +361,241 @@ export const GARMIN_METRICS = {
   sleep_analysis: { unit: 'hr', cumulative: false },
   weight_body_mass: { unit: 'kg', cumulative: false },
   body_fat_percentage: { unit: '%', cumulative: false },
-  garmin_body_battery_high: { unit: 'score', cumulative: false, title: 'Garmin Body Battery (daily high)' },
-  garmin_body_battery_low: { unit: 'score', cumulative: false, title: 'Garmin Body Battery (daily low)' },
-  garmin_stress_avg: { unit: 'score', cumulative: false, title: 'Garmin stress level (daily average, 0-100)' },
-  garmin_intensity_minutes: { unit: 'min', cumulative: true, title: 'Garmin intensity minutes (vigorous counted twice)' },
-  garmin_hrv_weekly_avg: { unit: 'ms', cumulative: false, title: 'Garmin HRV 7-night average (RMSSD)' },
-  garmin_sleep_score: { unit: 'score', cumulative: false, title: 'Garmin sleep score (0-100)' },
+  body_mass_index: { unit: 'count', cumulative: false },
+  // Daily summary.
+  garmin_day_minutes: g_('min', 'Garmin day length (minutes; 1380 or 1500 on a clock change), with the day window and any trip as metadata'),
+  garmin_steps_goal: g_('count', 'Garmin daily step goal'),
+  garmin_floors_descended: g_('count', 'Garmin floors descended', true),
+  garmin_wheelchair_pushes: g_('count', 'Garmin wheelchair pushes', true),
+  garmin_calories_total: g_('kcal', 'Garmin total calories burned', true),
+  garmin_calories_goal: g_('kcal', 'Garmin calorie intake goal'),
+  garmin_heart_rate_min: g_('count/min', 'Garmin lowest heart rate of the day'),
+  garmin_heart_rate_max: g_('count/min', 'Garmin highest heart rate of the day'),
+  garmin_heart_rate_alerts: g_('count', 'Garmin abnormal heart rate alerts', true),
+  garmin_intensity_minutes: g_('min', 'Garmin intensity minutes (vigorous counted twice)', true),
+  garmin_intensity_moderate: g_('min', 'Garmin moderate intensity minutes', true),
+  garmin_intensity_vigorous: g_('min', 'Garmin vigorous intensity minutes', true),
+  garmin_intensity_goal: g_('min', 'Garmin weekly intensity minutes goal'),
+  garmin_stress_avg: g_('score', 'Garmin stress level (daily average, 0-100)'),
+  garmin_stress_max: g_('score', 'Garmin stress level (daily maximum, 0-100)'),
+  garmin_stress_rest_minutes: g_('min', 'Garmin minutes at rest (stress)', true),
+  garmin_stress_low_minutes: g_('min', 'Garmin minutes of low stress', true),
+  garmin_stress_medium_minutes: g_('min', 'Garmin minutes of medium stress', true),
+  garmin_stress_high_minutes: g_('min', 'Garmin minutes of high stress', true),
+  garmin_stress_activity_minutes: g_('min', 'Garmin minutes too active to measure stress', true),
+  garmin_stress_unmeasured_minutes: g_('min', 'Garmin minutes with stress not measured', true),
+  garmin_body_battery_high: g_('score', 'Garmin Body Battery (daily high)'),
+  garmin_body_battery_low: g_('score', 'Garmin Body Battery (daily low)'),
+  garmin_body_battery_charged: g_('score', 'Garmin Body Battery charged during the day'),
+  garmin_body_battery_drained: g_('score', 'Garmin Body Battery drained during the day'),
+  garmin_body_battery_end: g_('score', 'Garmin Body Battery at the end of the day'),
+  garmin_hydration_goal: g_('mL', 'Garmin hydration goal'),
+  garmin_respiration_min: g_('count/min', 'Garmin lowest respiration rate'),
+  garmin_respiration_max: g_('count/min', 'Garmin highest respiration rate'),
+  garmin_spo2_min: g_('%', 'Garmin lowest SpO2 of the day'),
+  garmin_spo2_altitude: g_('m', 'Garmin average altitude during SpO2 readings'),
+  // HRV.
+  garmin_hrv_weekly_avg: g_('ms', 'Garmin HRV 7-night average (RMSSD)'),
+  garmin_hrv_5min_high: g_('ms', 'Garmin highest 5-minute HRV overnight (RMSSD)'),
+  garmin_hrv_baseline_low: g_('ms', 'Garmin HRV balanced range, lower bound'),
+  garmin_hrv_baseline_high: g_('ms', 'Garmin HRV balanced range, upper bound'),
+  // Sleep.
+  garmin_sleep_score: g_('score', 'Garmin sleep score (0-100)'),
+  garmin_sleep_deep_hours: g_('hr', 'Garmin deep sleep'),
+  garmin_sleep_light_hours: g_('hr', 'Garmin light sleep'),
+  garmin_sleep_rem_hours: g_('hr', 'Garmin REM sleep'),
+  garmin_sleep_awake_hours: g_('hr', 'Garmin time awake in the sleep window'),
+  garmin_sleep_unmeasurable_hours: g_('hr', 'Garmin sleep that could not be staged'),
+  garmin_sleep_awake_count: g_('count', 'Garmin times awake overnight'),
+  garmin_nap_hours: g_('hr', 'Garmin naps'),
+  garmin_sleep_need_minutes: g_('min', 'Garmin sleep need for the night'),
+  garmin_sleep_heart_rate: g_('count/min', 'Garmin average heart rate asleep'),
+  garmin_sleep_stress: g_('score', 'Garmin average stress asleep'),
+  garmin_sleep_spo2_avg: g_('%', 'Garmin average SpO2 asleep'),
+  garmin_sleep_spo2_low: g_('%', 'Garmin lowest SpO2 asleep'),
+  garmin_sleep_spo2_high: g_('%', 'Garmin highest SpO2 asleep'),
+  garmin_sleep_spo2_events: g_('count', 'Garmin SpO2 readings below the alert threshold asleep'),
+  garmin_sleep_respiration_avg: g_('count/min', 'Garmin average respiration asleep'),
+  garmin_sleep_respiration_low: g_('count/min', 'Garmin lowest respiration asleep'),
+  garmin_sleep_respiration_high: g_('count/min', 'Garmin highest respiration asleep'),
+  // Weigh-ins (body composition from a Garmin Index scale).
+  garmin_body_water_percentage: g_('%', 'Garmin body water'),
+  garmin_muscle_mass: g_('kg', 'Garmin muscle mass'),
+  garmin_bone_mass: g_('kg', 'Garmin bone mass'),
+  garmin_visceral_fat: g_('score', 'Garmin visceral fat rating'),
+  garmin_metabolic_age: g_('years', 'Garmin metabolic age'),
+  garmin_physique_rating: g_('score', 'Garmin physique rating'),
 };
 
-/** The synced cache as { metric: [{d, v}] } in the export's units. */
+const minutes = (ms) => { const n = num(ms); return n == null ? null : round(n / 60000, 1); };
+const hours = (sec) => { const n = num(sec); return n == null ? null : round(n / 3600, 3); };
+const pct = (v) => { const n = num(v); return n != null && n > 0 && n <= 100 ? round(n / 100, 4) : null; };
+const grams = (v) => { const n = num(v); return n == null || n <= 0 ? null : round(n >= 400 ? n / 1000 : n, 3); };
+/** Epoch ms (Garmin's sleep and weigh-in timestamps) or an ISO-like string, as ISO; null otherwise. */
+const isoOf = (v) => {
+  if (typeof v === 'number' && Number.isFinite(v)) return new Date(v).toISOString();
+  if (typeof v === 'string' && Number.isFinite(Date.parse(v))) return v;
+  return null;
+};
+/** Local wall-clock ISO for a Garmin "local" epoch (local time encoded as if UTC), no offset. */
+const localWall = (v) => (typeof v === 'number' && Number.isFinite(v) ? new Date(v).toISOString().slice(0, 19) : (typeof v === 'string' ? v : null));
+const compact = (o) => { const out = {}; for (const [k, v] of Object.entries(o)) if (v != null && v !== '' && !(typeof v === 'object' && !Array.isArray(v) && !Object.keys(v).length)) out[k] = v; return Object.keys(out).length ? out : null; };
+
+/** The synced cache as { metric: [{d, v, x?}] } in the export's units. `x` is the day's categorical
+ *  metadata (statuses, qualifiers, windows), served by the data tools as `meta` at day granularity. */
 export function dailyFromCache(cache) {
   const out = Object.create(null);
-  const put = (metric, d, v) => {
+  const put = (metric, d, v, x) => {
     if (v == null || !/^\d{4}-\d{2}-\d{2}$/.test(String(d))) return;
-    (out[metric] ??= new Map()).set(d, v);
+    (out[metric] ??= new Map()).set(d, x ? { v, x } : { v });
   };
   for (const s of Object.values(cache?.summaries ?? {})) {
     const d = s.calendarDate;
-    put('step_count', d, movementValue(s.movement?.steps));
-    put('flights_climbed', d, movementValue(s.movement?.floorsAscended));
-    put('active_energy', d, num(s.calories?.burnedActive));
-    put('basal_energy_burned', d, num(s.calories?.burnedResting));
-    put('resting_heart_rate', d, num(s.heartRate?.restingValue));
-    put('respiratory_rate', d, num(s.respiration?.avgValue));
-    const ox = num(s.pulseOx?.avgValue);
-    put('blood_oxygen_saturation', d, ox != null && ox > 0 && ox <= 100 ? round(ox / 100, 4) : null);
-    put('garmin_body_battery_high', d, num(s.bodyBattery?.maxValue));
-    put('garmin_body_battery_low', d, num(s.bodyBattery?.minValue));
-    const st = num(s.stress?.avgLevel);
-    put('garmin_stress_avg', d, st != null && st >= 0 ? st : null);   // Garmin reports -1/-2 for "not enough data"
-    const mod = num(s.intensityMinutes?.moderate), vig = num(s.intensityMinutes?.vigorous);
+    const mv = s.movement ?? {};
+    put('step_count', d, movementValue(mv.steps));
+    put('walking_running_distance', d, num(mv.steps?.distanceInMeters) ?? num(mv.distanceMeters));
+    put('garmin_steps_goal', d, num(mv.steps?.goal));
+    put('flights_climbed', d, movementValue(mv.floorsAscended), compact({ goal: num(mv.floorsAscended?.goal) }));
+    put('garmin_floors_descended', d, movementValue(mv.floorsDescended), compact({ goal: num(mv.floorsDescended?.goal) }));
+    const pushes = movementValue(mv.pushes);
+    put('garmin_wheelchair_pushes', d, pushes > 0 ? pushes : null, compact({ goal: num(mv.pushes?.goal) }));
+    const c = s.calories ?? {};
+    put('active_energy', d, num(c.burnedActive));
+    put('basal_energy_burned', d, num(c.burnedResting));
+    put('garmin_calories_total', d, num(c.burnedTotal));
+    put('dietary_energy', d, num(c.consumedValue) > 0 ? num(c.consumedValue) : null);   // 0 means nothing logged
+    put('garmin_calories_goal', d, num(c.consumedGoal), compact({ remaining: num(c.consumedRemaining) }));
+    const hr = s.heartRate ?? {};
+    put('resting_heart_rate', d, num(hr.restingValue));
+    put('garmin_heart_rate_min', d, num(hr.minValue));
+    put('garmin_heart_rate_max', d, num(hr.maxValue));
+    put('garmin_heart_rate_alerts', d, num(hr.alertCount));
+    const im = s.intensityMinutes ?? {};
+    const mod = num(im.moderate), vig = num(im.vigorous);
     put('garmin_intensity_minutes', d, mod == null && vig == null ? null : (mod ?? 0) + 2 * (vig ?? 0));
+    put('garmin_intensity_moderate', d, mod);
+    put('garmin_intensity_vigorous', d, vig);
+    put('garmin_intensity_goal', d, num(im.goal));
+    const st = s.stress ?? {};
+    const avgSt = num(st.avgLevel), maxSt = num(st.maxLevel);
+    const stressMeta = compact({ qualifier: st.qualifier, restShare: num(st.restProportion), lowShare: num(st.lowStressProportion),
+      mediumShare: num(st.mediumStressProportion), highShare: num(st.highStressProportion), activityShare: num(st.activityProportion),
+      unmeasuredShare: num(st.uncategorizedProportion), measuredMinutes: minutes(st.totalDurationInMillis) });
+    put('garmin_stress_avg', d, avgSt != null && avgSt >= 0 ? avgSt : null, stressMeta);   // Garmin uses -1/-2 for "not enough data"
+    put('garmin_stress_max', d, maxSt != null && maxSt >= 0 ? maxSt : null);
+    put('garmin_stress_rest_minutes', d, minutes(st.restDurationInMillis));
+    put('garmin_stress_low_minutes', d, minutes(st.lowStressDurationInMillis));
+    put('garmin_stress_medium_minutes', d, minutes(st.mediumStressDurationInMillis));
+    put('garmin_stress_high_minutes', d, minutes(st.highStressDurationInMillis));
+    put('garmin_stress_activity_minutes', d, minutes(st.activityDurationInMillis));
+    put('garmin_stress_unmeasured_minutes', d, minutes(st.uncategorizedDurationInMillis));
+    const bb = s.bodyBattery ?? {};
+    const fb = (e) => (e && typeof e === 'object' ? compact({ at: isoOf(e.eventTimestampGmt), level: e.bodyBatteryLevel, short: e.feedbackShortType, long: e.feedbackLongType }) : null);
+    const bbEvents = Array.isArray(bb.activityEvents) ? bb.activityEvents.map((e) => compact({ type: e.eventType, start: isoOf(e.eventStartTimeGmt), minutes: minutes(e.durationInMilliseconds),
+      impact: num(e.bodyBatteryImpact), feedback: e.feedbackType ?? e.shortFeedback, activityName: e.activityName, activityType: e.activityType })).filter(Boolean) : [];
+    put('garmin_body_battery_high', d, num(bb.maxValue), compact({ latest: num(bb.latestValue), version: bb.featureVersion,
+      feedback: fb(bb.dynamicFeedbackEvent), endOfDayFeedback: fb(bb.endOfDayDynamicFeedbackEvent), events: bbEvents.length ? bbEvents : null }));
+    put('garmin_body_battery_low', d, num(bb.minValue));
+    put('garmin_body_battery_charged', d, num(bb.chargedValue));
+    put('garmin_body_battery_drained', d, num(bb.drainedValue));
+    put('garmin_body_battery_end', d, num(bb.endOfDayValue));
+    const hy = s.hydration ?? {};
+    const drank = num(hy.consumedInFractionalMl);
+    put('dietary_water', d, drank > 0 ? round(drank, 1) : null);
+    put('garmin_hydration_goal', d, num(hy.goalInFractionalMl) ?? num(hy.goalInMl), compact({ goalMl: num(hy.goalInMl) }));
+    const rs = s.respiration ?? {};
+    put('respiratory_rate', d, num(rs.avgValue), compact({ latest: num(rs.latestValue), latestAt: isoOf(rs.latestTimestampGmt), algorithm: num(rs.algorithmVersion) }));
+    put('garmin_respiration_min', d, num(rs.minValue));
+    put('garmin_respiration_max', d, num(rs.maxValue));
+    const ox = s.pulseOx ?? {};
+    put('blood_oxygen_saturation', d, pct(ox.avgValue), compact({ latest: pct(ox.latestValue), latestAt: isoOf(ox.latestTimestampGmt), latestAtLocal: ox.latestTimestampLocal }));
+    put('garmin_spo2_min', d, pct(ox.minValue));
+    put('garmin_spo2_altitude', d, num(ox.avgAltitudeInMeters));
+    const wc = s.wellnessChronology ?? {};
+    put('garmin_day_minutes', d, minutes(wc.totalDurationInMillis), compact({ startLocal: wc.startTimestampLocal, endLocal: wc.endTimestampLocal,
+      startGmt: wc.startTimestampGmt, endGmt: wc.endTimestampGmt, trip: s.jetLag?.tripName, source: s.source,
+      includesWellnessData: s.includesWellnessData, includesActivityData: s.includesActivityData }));
   }
   for (const h of Object.values(cache?.hrv ?? {})) {
-    put('heart_rate_variability_rmssd', h.calendarDate, num(h.lastNightAvg));
-    put('garmin_hrv_weekly_avg', h.calendarDate, num(h.weeklyAvg));
+    const d = h.calendarDate, b = h.baseline ?? {};
+    put('heart_rate_variability_rmssd', d, num(h.lastNightAvg), compact({ status: h.status, feedback: h.feedbackPhrase,
+      baseline: compact({ lowUpper: num(b.lowUpper), balancedLow: num(b.balancedLow), balancedUpper: num(b.balancedUpper), marker: num(b.markerValue) }),
+      createdAt: h.createTimeStamp }));
+    put('garmin_hrv_weekly_avg', d, num(h.weeklyAvg));
+    put('garmin_hrv_5min_high', d, num(h.lastNight5MinHigh));
+    put('garmin_hrv_baseline_low', d, num(b.balancedLow));
+    put('garmin_hrv_baseline_high', d, num(b.balancedUpper));
   }
   for (const s of Object.values(cache?.sleep ?? {})) {
+    const d = s.calendarDate;
     const secs = num(s.sleepTimeSeconds);
-    put('sleep_analysis', s.calendarDate, secs != null && secs > 0 ? round(secs / 3600, 3) : null);
-    const score = num(s.sleepScores?.overall?.value);
-    put('garmin_sleep_score', s.calendarDate, score);
+    const scores = s.sleepScores && typeof s.sleepScores === 'object' ? Object.fromEntries(Object.entries(s.sleepScores)
+      .filter(([, v]) => v && typeof v === 'object').map(([k, v]) => [k, compact({ value: num(v.value), qualifier: v.qualifierKey,
+        optimalStart: num(v.optimalStart), optimalEnd: num(v.optimalEnd), idealStartSeconds: num(v.idealStartInSeconds), idealEndSeconds: num(v.idealEndInSeconds) })])) : null;
+    const need = (n) => (n && typeof n === 'object' ? compact({ day: n.calendarDate, baselineMinutes: num(n.baseline), actualMinutes: num(n.actual), feedback: n.feedback,
+      training: n.trainingFeedback, sleepHistory: n.sleepHistoryAdjustment, hrv: n.hrvAdjustment, nap: n.napAdjustment,
+      bedtimeStartMins: num(n.recommendedBedtimeStartMins), bedtimeEndMins: num(n.recommendedBedtimeEndMins),
+      computedAt: n.timestampGmt, shownThatDay: n.displayedForTheDay, preferredTracker: n.preferredActivityTracker }) : null);
+    const align = s.sleepAlignment && typeof s.sleepAlignment === 'object' ? compact({ status: s.sleepAlignment.status,
+      needBaselineMinutes: num(s.sleepAlignment.sleepNeedBaselineMins), optimalStartMins: num(s.sleepAlignment.optimalSleepWindowStartMins),
+      optimalEndMins: num(s.sleepAlignment.optimalSleepWindowEndMins), optimalMidpointMins: num(s.sleepAlignment.optimalSleepWindowMidpointMins),
+      lastMidpointMins: num(s.sleepAlignment.lastSleepMidpointMins), day: s.sleepAlignment.calendarDate, preferredTracker: s.sleepAlignment.isPreferredActivityTracker }) : null;
+    const naps = Array.isArray(s.dailyNapDTOS) ? s.dailyNapDTOS.map((n) => compact({ start: isoOf(n.napStartTimestampGMT), end: isoOf(n.napEndTimestampGMT),
+      minutes: num(n.napTimeSec) == null ? null : round(n.napTimeSec / 60, 1), feedback: n.napFeedback, source: num(n.napSource),
+      day: n.calendarDate, startOffsetMins: num(n.napStartTimeOffset), endOffsetMins: num(n.napEndTimeOffset),
+      createdAt: isoOf(n.createTimestampGMT), updatedAt: isoOf(n.updateTimestampGMT) })).filter(Boolean) : [];
+    put('sleep_analysis', d, secs != null && secs > 0 ? round(secs / 3600, 3) : null, compact({
+      start: isoOf(s.sleepStartTimestampGMT), end: isoOf(s.sleepEndTimestampGMT), startLocal: localWall(s.sleepStartTimestampLocal), endLocal: localWall(s.sleepEndTimestampLocal),
+      autoStart: isoOf(s.autoSleepStartTimestampGMT), autoEnd: isoOf(s.autoSleepEndTimestampGMT),
+      confirmed: s.sleepWindowConfirmed, confirmation: s.sleepWindowConfirmationType, quality: s.sleepQualityTypePK, result: s.sleepResultTypePK,
+      fromDevice: s.sleepFromDevice, remCapable: s.deviceRemCapable, retro: s.retro, version: num(s.sleepVersion), ageGroup: s.ageGroup,
+      feedback: s.sleepScoreFeedback, insight: s.sleepScoreInsight, personalInsight: s.sleepScorePersonalizedInsight,
+      breathingDisruption: s.breathingDisruptionSeverity, spo2Threshold: num(s.spo2Threshold), spo2SleepHeartRate: num(s.averageSpO2HRSleep), scores,
+      // nextSleepNeed IS the following night's sleepNeed: kept only when that night is not synced.
+      need: need(s.sleepNeed), nextNeed: cache.sleep?.[addDays(d, 1)]?.sleepNeed ? null : need(s.nextSleepNeed), alignment: align, naps: naps.length ? naps : null }));
+    put('garmin_sleep_score', d, num(s.sleepScores?.overall?.value));
+    put('garmin_sleep_deep_hours', d, hours(s.deepSleepSeconds));
+    put('garmin_sleep_light_hours', d, hours(s.lightSleepSeconds));
+    put('garmin_sleep_rem_hours', d, hours(s.remSleepSeconds));
+    put('garmin_sleep_awake_hours', d, hours(s.awakeSleepSeconds));
+    put('garmin_sleep_unmeasurable_hours', d, hours(s.unmeasurableSleepSeconds));
+    put('garmin_sleep_awake_count', d, num(s.awakeCount));
+    put('garmin_nap_hours', d, num(s.napTimeSeconds) > 0 ? hours(s.napTimeSeconds) : null);
+    put('garmin_sleep_need_minutes', d, num(s.sleepNeed?.actual));
+    put('garmin_sleep_heart_rate', d, num(s.avgHeartRate) ?? num(s.averageSpO2HRSleep));
+    put('garmin_sleep_stress', d, num(s.avgSleepStress));
+    put('garmin_sleep_spo2_avg', d, pct(s.averageSpO2Value));
+    put('garmin_sleep_spo2_low', d, pct(s.lowestSpO2Value));
+    put('garmin_sleep_spo2_high', d, pct(s.highestSpO2Value));
+    put('garmin_sleep_spo2_events', d, num(s.numberOfEventsBelowThreshold));
+    put('garmin_sleep_respiration_avg', d, num(s.averageRespirationValue));
+    put('garmin_sleep_respiration_low', d, num(s.lowestRespirationValue));
+    put('garmin_sleep_respiration_high', d, num(s.highestRespirationValue));
   }
   for (const w of Object.values(cache?.weight ?? {})) {
-    const latest = w.latestWeight && typeof w.latestWeight === 'object' ? w.latestWeight : (w.allWeightMetrics ?? []).at(-1);
-    const g = num(latest?.weight);
-    // Grams on the wire, whatever the Swagger text says (every Personal API client that has met real
-    // data converts from grams). A value under 400 can only be kilograms already: no adult weighs 400 g.
-    put('weight_body_mass', w.summaryDate, g == null || g <= 0 ? null : round(g >= 400 ? g / 1000 : g, 3));
-    const bf = num(latest?.bodyFat);
-    put('body_fat_percentage', w.summaryDate, bf != null && bf > 0 && bf < 100 ? round(bf / 100, 4) : null);
+    const d = w.summaryDate;
+    const all = Array.isArray(w.allWeightMetrics) ? w.allWeightMetrics : [];
+    const latest = w.latestWeight && typeof w.latestWeight === 'object' ? w.latestWeight : all.at(-1);
+    if (!latest) continue;
+    // Every weigh-in of the day, not only the latest: a morning and an evening reading are both kept.
+    const entries = all.map((e) => compact({ id: e.samplePk, day: e.calendarDate, at: isoOf(e.timestampGMT), local: localWall(e.date), kg: grams(e.weight), bmi: num(e.bmi),
+      bodyFat: pct(e.bodyFat), bodyWater: pct(e.bodyWater), muscleKg: grams(e.muscleMass), boneKg: grams(e.boneMass),
+      visceralFat: num(e.visceralFat), metabolicAge: num(e.metabolicAge), physique: num(e.physiqueRating), source: e.sourceType, deltaKg: num(e.weightDelta) == null ? null : round(e.weightDelta / 1000, 3) })).filter(Boolean);
+    put('weight_body_mass', d, grams(latest.weight), compact({ count: num(w.numOfWeightEntries), minKg: grams(w.minWeight), maxKg: grams(w.maxWeight),
+      source: latest.sourceType, at: isoOf(latest.timestampGMT), local: localWall(latest.date), day: latest.calendarDate, id: latest.samplePk,
+      deltaKg: num(latest.weightDelta) == null ? null : round(latest.weightDelta / 1000, 3), entries: entries.length > 1 ? entries : null }));
+    put('body_fat_percentage', d, pct(latest.bodyFat));
+    put('body_mass_index', d, num(latest.bmi));
+    put('garmin_body_water_percentage', d, pct(latest.bodyWater));
+    put('garmin_muscle_mass', d, grams(latest.muscleMass));
+    put('garmin_bone_mass', d, grams(latest.boneMass));
+    put('garmin_visceral_fat', d, num(latest.visceralFat));
+    put('garmin_metabolic_age', d, num(latest.metabolicAge));
+    put('garmin_physique_rating', d, num(latest.physiqueRating));
   }
   const res = Object.create(null);
   for (const [m, map] of Object.entries(out)) {
-    res[m] = [...map].sort(([a], [b]) => (a < b ? -1 : 1)).map(([d, v]) => ({ d, v }));
+    res[m] = [...map].sort(([a], [b]) => (a < b ? -1 : 1)).map(([d, p]) => ({ d, v: p.v, ...(p.x && { x: p.x }) }));
   }
   return res;
 }
@@ -405,7 +610,7 @@ export function mergeDaily(view, garminDaily) {
   for (const [name, pts] of Object.entries(garminDaily)) {
     if (!pts.length) continue;
     const def = GARMIN_METRICS[name];
-    const tagged = pts.map((p) => ({ d: p.d, v: p.v, src: SOURCE_LABEL }));
+    const tagged = pts.map((p) => ({ d: p.d, v: p.v, src: SOURCE_LABEL, ...(p.x && { x: p.x }) }));
     const base = view[name];
     if (base && Array.isArray(base.daily)) {
       const have = new Set(base.daily.map((p) => p.d));
@@ -495,14 +700,23 @@ export function loadCache(dir = garminDir()) {
 const emptyCache = () => ({ version: CACHE_VERSION, source: SOURCE_LABEL, syncedAt: null, firstDay: null, lastDay: null,
   summaries: {}, hrv: {}, sleep: {}, weight: {}, activities: {} });
 
-/** Fields kept from a daily summary: everything mapped above, nothing about the account. */
-function trimSummary(s) {
-  const { uuid, userProfilePk, wellnessChronology, jetLag, ...rest } = s;
-  if (rest.bodyBattery) { const { activityEvents, dynamicFeedbackEvent, endOfDayDynamicFeedbackEvent, ...bb } = rest.bodyBattery; rest.bodyBattery = bb; }
+/** A daily summary keeps every measured and metadata field; only the record and account ids go. */
+export function trimSummary(s) {
+  const { uuid, userProfilePk, ...rest } = s;
   return rest;
 }
 const ACTIVITY_DROP = /^(owner|activityLike|likedByUser|commentedByUser|comments$|requestorRelationship|privacy$|startLatitude$|startLongitude$|endLatitude$|endLongitude$|hasPolyline$|hasImages$|hasVideo$|videoUrl$|locationName$|userProfileId$|deviceDisplayUnitsDTO$)/;
-const trimActivity = (a) => Object.fromEntries(Object.entries(a).filter(([k]) => !ACTIVITY_DROP.test(k)));
+/** Sleep keeps everything but free-text notes and account ids. */
+export function trimSleep(x) {
+  const { userNote, kidSleepNote, userProfilePK, id, ...keep } = x;
+  const noIds = (o) => { if (!o || typeof o !== 'object') return o; const { userProfilePk, userProfilePK: u2, userId, deviceId, ...r } = o; return r; };
+  for (const k of ['sleepNeed', 'nextSleepNeed', 'sleepAlignment']) if (keep[k]) keep[k] = noIds(keep[k]);
+  if (Array.isArray(keep.dailyNapDTOS)) keep.dailyNapDTOS = keep.dailyNapDTOS.map(noIds);
+  return keep;
+}
+/** HRV keeps every measured field; only the account id goes. */
+export function trimHrv(x) { const { userProfilePk, ...keep } = x; return keep; }
+export const trimActivity = (a) => Object.fromEntries(Object.entries(a).filter(([k]) => !ACTIVITY_DROP.test(k)));
 
 /**
  * Fetch `days` days ending today (or [start, end]) from the Personal API and merge them into the
@@ -538,10 +752,7 @@ export async function syncGarmin({ days, start, end, client, dir = garminDir(), 
     for (const [s, e] of windows(from, to, MAX_RANGE.hrv)) {
       const r = await client.get(`/hrv-service/hrv/daily/${s}/${e}`);
       for (const x of (Array.isArray(r?.hrvSummaries) ? r.hrvSummaries : [])) {
-        if (x?.calendarDate && inWin(x.calendarDate)) {
-          const { calendarDate, weeklyAvg, lastNightAvg, lastNight5MinHigh, status, baseline } = x;
-          cache.hrv[calendarDate] = { calendarDate, weeklyAvg, lastNightAvg, lastNight5MinHigh, status, baseline }; counts.hrv++;
-        }
+        if (x?.calendarDate && inWin(x.calendarDate)) { cache.hrv[x.calendarDate] = trimHrv(x); counts.hrv++; }
       }
     }
   });
@@ -549,10 +760,7 @@ export async function syncGarmin({ days, start, end, client, dir = garminDir(), 
     for (const [s, e] of windows(from, to, MAX_RANGE.sleep)) {
       const r = await client.get('/sleep-service/sleep/dailySleepSummariesByDate', { startDate: s, endDate: e });
       for (const x of (Array.isArray(r) ? r : Array.isArray(r?.data) ? r.data : [])) {
-        if (x?.calendarDate && inWin(x.calendarDate)) {
-          const { userNote, kidSleepNote, userProfilePK, id, ...keep } = x;
-          cache.sleep[x.calendarDate] = keep; counts.sleep++;
-        }
+        if (x?.calendarDate && inWin(x.calendarDate)) { cache.sleep[x.calendarDate] = trimSleep(x); counts.sleep++; }
       }
     }
   });

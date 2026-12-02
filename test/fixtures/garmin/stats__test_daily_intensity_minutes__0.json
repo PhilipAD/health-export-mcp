@@ -1,0 +1,125 @@
+{
+ "uri": "/usersummary-service/stats/im/daily/2023-07-01/2023-07-20",
+ "body": [
+  {
+   "calendarDate": "2023-07-01",
+   "weeklyGoal": 150,
+   "moderateValue": 0,
+   "vigorousValue": 0
+  },
+  {
+   "calendarDate": "2023-07-02",
+   "weeklyGoal": 150,
+   "moderateValue": 55,
+   "vigorousValue": 6
+  },
+  {
+   "calendarDate": "2023-07-03",
+   "weeklyGoal": 150,
+   "moderateValue": 13,
+   "vigorousValue": 0
+  },
+  {
+   "calendarDate": "2023-07-04",
+   "weeklyGoal": 150,
+   "moderateValue": 9,
+   "vigorousValue": 34
+  },
+  {
+   "calendarDate": "2023-07-05",
+   "weeklyGoal": 150,
+   "moderateValue": 23,
+   "vigorousValue": 1
+  },
+  {
+   "calendarDate": "2023-07-06",
+   "weeklyGoal": 150,
+   "moderateValue": 0,
+   "vigorousValue": 0
+  },
+  {
+   "calendarDate": "2023-07-07",
+   "weeklyGoal": 150,
+   "moderateValue": 88,
+   "vigorousValue": 8
+  },
+  {
+   "calendarDate": "2023-07-08",
+   "weeklyGoal": 150,
+   "moderateValue": 0,
+   "vigorousValue": 0
+  },
+  {
+   "calendarDate": "2023-07-09",
+   "weeklyGoal": 150,
+   "moderateValue": 44,
+   "vigorousValue": 5
+  },
+  {
+   "calendarDate": "2023-07-10",
+   "weeklyGoal": 150,
+   "moderateValue": 9,
+   "vigorousValue": 0
+  },
+  {
+   "calendarDate": "2023-07-11",
+   "weeklyGoal": 150,
+   "moderateValue": 31,
+   "vigorousValue": 23
+  },
+  {
+   "calendarDate": "2023-07-12",
+   "weeklyGoal": 150,
+   "moderateValue": 43,
+   "vigorousValue": 3
+  },
+  {
+   "calendarDate": "2023-07-13",
+   "weeklyGoal": 150,
+   "moderateValue": 53,
+   "vigorousValue": 25
+  },
+  {
+   "calendarDate": "2023-07-14",
+   "weeklyGoal": 150,
+   "moderateValue": 49,
+   "vigorousValue": 7
+  },
+  {
+   "calendarDate": "2023-07-15",
+   "weeklyGoal": 150,
+   "moderateValue": 0,
+   "vigorousValue": 0
+  },
+  {
+   "calendarDate": "2023-07-16",
+   "weeklyGoal": 150,
+   "moderateValue": 0,
+   "vigorousValue": 0
+  },
+  {
+   "calendarDate": "2023-07-17",
+   "weeklyGoal": 150,
+   "moderateValue": 61,
+   "vigorousValue": 5
+  },
+  {
+   "calendarDate": "2023-07-18",
+   "weeklyGoal": 150,
+   "moderateValue": 0,
+   "vigorousValue": 0
+  },
+  {
+   "calendarDate": "2023-07-19",
+   "weeklyGoal": 150,
+   "moderateValue": 1,
+   "vigorousValue": 0
+  },
+  {
+   "calendarDate": "2023-07-20",
+   "weeklyGoal": 150,
+   "moderateValue": 0,
+   "vigorousValue": 0
+  }
+ ]
+}
