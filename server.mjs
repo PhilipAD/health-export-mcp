@@ -22,7 +22,7 @@ import { PROMPTS } from './prompts.mjs';
 import { DEMO } from './demo.mjs';
 import * as garmin from './garmin.mjs';
 
-const SERVER = { name: 'health-export-ai', version: '1.15.0' };
+const SERVER = { name: 'health-export-ai', version: '1.16.0' };
 const DEFAULT_PROTOCOL = '2025-06-18';
 const log = (...a) => process.stderr.write('[mcp] ' + a.join(' ') + '\n');
 
@@ -336,7 +336,11 @@ function send(msg) { process.stdout.write(JSON.stringify(msg) + '\n'); }
 function result(id, res) { send({ jsonrpc: '2.0', id, result: res }); }
 function error(id, code, message) { send({ jsonrpc: '2.0', id, error: { code, message } }); }
 
-async function handle(msg) {
+// `out` receives the one response message. stdio writes it to stdout; the Streamable HTTP transport
+// (httpmcp.mjs) passes its own sink and returns the message as the HTTP response body.
+async function handle(msg, out = send) {
+  const result = (i, res) => out({ jsonrpc: '2.0', id: i, result: res });
+  const error = (i, code, message) => out({ jsonrpc: '2.0', id: i, error: { code, message } });
   const { id, method, params } = msg;
   const isNotification = id === undefined || id === null;
 
@@ -474,6 +478,10 @@ Usage:
   node server.mjs status --max-age N  exit 0 if the newest write of the core files (daily cache, sleep
                                       sessions) is within N hours and no stale iCloud copy is detected,
                                       else 1 (cron gate)
+  node server.mjs http                serve MCP over Streamable HTTP at /mcp instead of stdio, for clients
+                                      that take a URL (the xAI API's remote MCP tool for Grok, Claude Code
+                                      --transport http). Bearer token required; binds 127.0.0.1; put HTTPS
+                                      (a tunnel or reverse proxy) in front before exposing it
   node server.mjs receive             run the LAN receiver standalone (no MCP; binds 127.0.0.1 by default)
   node server.mjs receive --print-systemd
                                       print a systemd user service that keeps the receiver running (Linux)
@@ -491,6 +499,10 @@ Environment:
   HEALTH_LISTEN=1            also accept LAN pushes inside the MCP process (see receiver.mjs)
   HEALTH_LISTEN_HOST/PORT    receiver bind address (default 127.0.0.1:27184) and port
   HEALTH_LISTEN_TOKEN        receiver auth token, MANDATORY on a non-loopback bind
+  HEALTH_HTTP_TOKEN          bearer token for \`http\` mode, MANDATORY, 32+ characters (openssl rand -hex 32)
+  HEALTH_HTTP_HOST/PORT      \`http\` bind address (default 127.0.0.1:27185)
+  HEALTH_HTTP_ALLOWED_ORIGINS  comma-separated browser origins allowed in \`http\` mode (default none)
+  HEALTH_HTTP_ALLOW_WRITES=1 expose add_event / remove_event over \`http\` (default: hidden, read-only)
   HEALTH_MAX_RESULT_CHARS    per-answer wire budget (default 100000)
   HEALTH_STALE_AFTER_HOURS   hours after which get_freshness reports stale (default ${store.DEFAULT_STALE_AFTER_HOURS})
   GARMIN_PERSONAL_API_KEY    Garmin Personal API key (else GARMIN_PERSONAL_API_KEY_FILE, else
@@ -730,6 +742,17 @@ if (IS_MAIN) {
     statusCommand(argv);
   } else if (argv[0] === 'garmin') {
     await garminCommand(argv);
+  } else if (argv[0] === 'http') {
+    // Streamable HTTP instead of stdio. Same handle(), same tools; write tools hidden unless
+    // HEALTH_HTTP_ALLOW_WRITES=1. Refuses to start without a strong token.
+    const { startHttpServer } = await import('./httpmcp.mjs');
+    const writeTools = TOOLS.filter((t) => t.annotations && t.annotations.readOnlyHint === false).map((t) => t.name);
+    if (!startHttpServer({ handle, writeTools, log })) process.exit(1);
+    if (process.env.HEALTH_LISTEN === '1') {
+      import('./receiver.mjs').then((r) => r.startReceiver()).catch((e) => log('receiver failed:', e.message));
+    }
+    startGarminSync();
+    log(`ready (http): ${TOOLS.length} tools, ${PROMPTS.length} prompts, source: ${store.sourceLabel()}`);
   } else if (argv[0] === 'receive') {
     // Standalone receiver: no MCP stdio, just the LAN listener. receiver.mjs binds 127.0.0.1
     // unless HEALTH_LISTEN_HOST says otherwise, and refuses a non-loopback bind without a token.

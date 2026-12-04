@@ -8,13 +8,13 @@
     "url": "https://github.com/PhilipAD/health-export-mcp",
     "source": "github"
   },
-  "version": "1.15.0",
+  "version": "1.16.0",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "health-export-mcp",
-      "version": "1.15.0",
+      "version": "1.16.0",
       "transport": {
         "type": "stdio"
       },
@@ -41,9 +41,9 @@
     },
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/PhilipAD/health-export-mcp/releases/download/v1.15.0/health-export.mcpb",
-      "version": "1.15.0",
-      "fileSha256": "041ea7d5e9254198a484a7e26d09af6413e0a4b5373571f8a5111437871262d0",
+      "identifier": "https://github.com/PhilipAD/health-export-mcp/releases/download/v1.16.0/health-export.mcpb",
+      "version": "1.16.0",
+      "fileSha256": "5723ba0ae69c01a715ede999c6adcfd7f646a59a7927a9d8f99add0997dcc6db",
       "transport": {
         "type": "stdio"
       },

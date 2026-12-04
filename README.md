@@ -135,10 +135,47 @@ Restart the client and try:
 | **OpenClaw** | Native MCP | Add the server block to your MCP config |
 | **Hermes Agent** | Native MCP | `mcp_servers` entry in `~/.hermes/config.yaml` |
 | **VS Code** (Copilot / Continue) | Native MCP | One-click deeplink |
-| **ChatGPT · Gemini · Grok** | Webhook* | Consume the app's webhook export |
+| **Grok (xAI API remote MCP)** | Streamable HTTP | `node server.mjs http` behind HTTPS, see [Remote MCP](#remote-mcp-streamable-http-grok-and-url-only-clients) |
+| **ChatGPT · Gemini · Grok app** | Webhook* | Consume the app's webhook export |
 | **n8n · Home Assistant** | Webhook* | Trigger automations on the exported JSON |
 
-<sub>*MCP clients query this server directly over stdio. ChatGPT / Gemini / Grok / n8n / Home Assistant don't speak MCP, they consume the same Apple Health data via the iOS app's token-authenticated **webhook** export.</sub>
+<sub>*Local MCP clients query this server over stdio. Clients that only take a URL can reach it over Streamable HTTP (`node server.mjs http`, 1.16+). ChatGPT / Gemini / n8n / Home Assistant otherwise consume the same Apple Health data via the iOS app's token-authenticated **webhook** export.</sub>
+
+## Remote MCP (Streamable HTTP): Grok and URL-only clients
+
+stdio needs the client to launch the server on the same machine. Since 1.16, `node server.mjs http` serves the same tools over [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#streamable-http) at `/mcp`, for clients that take a URL, such as the xAI API's [remote MCP tool](https://docs.grok.com/developers/tools/remote-mcp) (a Grok bot you build) or `claude mcp add --transport http`.
+
+```bash
+export HEALTH_HTTP_TOKEN="$(openssl rand -hex 32)"   # mandatory, 32+ characters; keep it secret
+npx -y health-export-mcp http                        # http://127.0.0.1:27185/mcp, read-only
+```
+
+Run it on the machine that holds the export (a Mac with the app's iCloud Drive folder needs no `HEALTH_DATA_DIR`), then put HTTPS in front of it: a tunnel (Cloudflare Tunnel, Tailscale Funnel, ngrok) or your own reverse proxy pointing at `127.0.0.1:27185`. A remote client needs a public `https://` URL; Grok refuses localhost and private addresses.
+
+Grok, through the xAI Responses API:
+
+```json
+"tools": [{
+  "type": "mcp",
+  "server_url": "https://health.example.com/mcp",
+  "server_label": "health",
+  "authorization": "<HEALTH_HTTP_TOKEN>"
+}]
+```
+
+Claude Code: `claude mcp add --transport http health-export https://health.example.com/mcp --header "Authorization: Bearer <HEALTH_HTTP_TOKEN>"`.
+
+What this mode does and does not do:
+
+- **Bearer token, always.** Every request needs `Authorization: Bearer <HEALTH_HTTP_TOKEN>`; there is no unauthenticated mode, even on loopback. It refuses to start without a token of 32+ characters.
+- **Read-only by default.** `add_event` and `remove_event` are hidden and refused over HTTP unless `HEALTH_HTTP_ALLOW_WRITES=1`.
+- **Browsers refused.** A request with an `Origin` header gets 403 unless that origin is in `HEALTH_HTTP_ALLOWED_ORIGINS` (DNS-rebinding protection, as the spec requires). Server-to-server callers send no Origin.
+- **Binds 127.0.0.1** (`HEALTH_HTTP_HOST` / `HEALTH_HTTP_PORT` change it). It speaks plain HTTP; HTTPS is the tunnel's or proxy's job.
+- **Stateless.** One JSON-RPC message per POST, answered as `application/json`; no session id, no SSE stream (GET answers 405).
+- **Static token, not OAuth.** Clients that accept a header or token (the xAI API, Claude Code, scripts) work. Connector dialogs that only do OAuth sign-in (grok.com custom connectors, claude.ai connectors) are not supported by this mode.
+- `HEALTH_LISTEN=1` and Garmin sync work in this mode as they do on stdio.
+
+Anyone with the URL and the token can read your health data, so treat the token like a password, rotate it by restarting with a new one, and stop the tunnel when you do not need it. Prefer the webhook if you would rather not run a server at all: the iOS app pushes the data to your endpoint instead.
 
 ---
 
@@ -191,6 +228,7 @@ The server ships 23 prompts over `prompts/list` / `prompts/get`: daily brief, we
 ```bash
 node server.mjs --doctor            # diagnostics: files, sizes, schema, freshness, pairing
 node server.mjs status --max-age 24 # exit 0 if data is fresh, 1 if stale or a stale iCloud copy (cron gate)
+node server.mjs http                # Streamable HTTP at /mcp instead of stdio (HEALTH_HTTP_TOKEN required)
 node server.mjs receive             # standalone LAN receiver (binds 127.0.0.1 by default)
 node server.mjs receive --print-systemd   # Linux: print a service that keeps the receiver running
 node server.mjs --help
@@ -278,7 +316,7 @@ export from a trial adds one sentence to `get_freshness` naming when the trial e
 adds nothing. No network call is involved and nothing is sent anywhere.
 
 - **Reads your export, never Apple Health.** The server never touches HealthKit. Its only write is `health-events-agent.json`, the events an agent logs with `add_event` / `remove_event`; it never modifies a file the app writes. Both tools are refused in demo mode and on a read-only folder, and the file is sealed like the rest of an encrypted export.
-- **Local-first.** It runs on your machine over stdio. There is **no developer server** in the path.
+- **Local-first.** It runs on your machine over stdio. There is **no developer server** in the path. The optional `http` mode serves your own machine's data to clients you give the URL and token to, read-only and token-gated (see [Remote MCP](#remote-mcp-streamable-http-grok-and-url-only-clients)).
 - **Optional pairing.** Set `PAIRING_SECRET` to the code the iOS app shows (Settings → Agent pairing) to gate access.
 - **Encrypted exports (optional).** If you switch on Export encryption in the iOS app, set `HEALTH_EXPORT_PASSPHRASE` (or `HEALTH_EXPORT_PASSPHRASE_FILE`) to the same passphrase and the server decrypts on your machine. See [Encrypted exports](#encrypted-exports).
 - **No telemetry.** The server makes no network requests of its own. The one exception is opt-in: once you save a Garmin Personal API key (see [Garmin Connect, live](#garmin-connect-live)), it calls Garmin's official API with your key, and nothing else. `get_mcp_status` always includes one static link to the companion app's website (and its App Store page), so the bridge is attributable back to install. Both links carry fixed campaign labels (`utm_source=mcp`, `utm_medium=agent-tool`, `utm_campaign=mcp-unlock`; `ct=mcpserver`, `ppid=…`) that are identical for every user and contain nothing about you or your data; they only count if you choose to open one.
@@ -368,7 +406,7 @@ Install `health-export-mcp`, export your Apple Health data with the [MetricBridg
 Not to us. The MCP server runs locally and reads only the export files or endpoints you configure, there's no developer server in the path. Where your iOS export is delivered (iCloud, your LAN, a webhook) is entirely your choice.
 
 **Which agents are supported?**
-Any MCP client, Claude Desktop, Cursor, opencode, OpenClaw, Hermes, VS Code, natively. ChatGPT, Gemini, Grok, n8n, and Home Assistant consume the same data via webhook.
+Any MCP client, Claude Desktop, Cursor, opencode, OpenClaw, Hermes, VS Code, natively over stdio. Clients that take a URL and a token, such as a Grok bot on the xAI API, over Streamable HTTP (`node server.mjs http`). ChatGPT, Gemini, n8n, and Home Assistant consume the same data via webhook.
 
 **Do I need the iOS app?**
 For your own data, yes: the server reads the file the MetricBridge app writes and never talks to HealthKit itself. To evaluate first, `--demo` serves a watermarked synthetic dataset with no app and no iPhone.
@@ -395,7 +433,7 @@ HEALTH_DATA_DIR=~/Library/Mobile\ Documents/iCloud~ai~healthexport~app/Documents
 npm test
 ```
 
-stdio transport (newline-delimited JSON-RPC 2.0), the universal MCP transport. Optionally set `HEALTH_LISTEN=1` to also accept LAN pushes from the iOS app in the same process (see [`receiver.mjs`](receiver.mjs)).
+stdio transport (newline-delimited JSON-RPC 2.0), the universal MCP transport, or Streamable HTTP with `node server.mjs http` (see [Remote MCP](#remote-mcp-streamable-http-grok-and-url-only-clients)). Optionally set `HEALTH_LISTEN=1` to also accept LAN pushes from the iOS app in the same process (see [`receiver.mjs`](receiver.mjs)).
 
 ---
 
