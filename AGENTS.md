@@ -95,7 +95,18 @@ mcp_servers:
 
 Check it with `hermes mcp test health-export`, then run `/reload-mcp` in Hermes (or start a new `hermes chat`). The tools appear as `mcp_health_export_<tool>`.
 
-## Non-MCP clients, ChatGPT · Gemini · Grok · n8n · Home Assistant
+## Grok (xAI API) and other URL-only clients: Streamable HTTP
+
+The xAI API's remote MCP tool accepts only Streamable HTTP or SSE servers at a public URL, so stdio cannot reach it. Since 1.16:
+
+```bash
+export HEALTH_HTTP_TOKEN="$(openssl rand -hex 32)"
+npx -y health-export-mcp http      # http://127.0.0.1:27185/mcp, bearer token required, read-only
+```
+
+Expose it over HTTPS with a tunnel or reverse proxy, then pass `{"type": "mcp", "server_url": "https://<your-host>/mcp", "server_label": "health", "authorization": "<token>"}` in the Responses API `tools` array. Static token only: OAuth-only connector dialogs (grok.com custom connectors, claude.ai connectors) are not supported. Full notes: README, "Remote MCP".
+
+## Non-MCP clients, ChatGPT · Gemini · Grok app · n8n · Home Assistant
 
 ChatGPT connects only to remote MCP servers (OpenAI's help centre: "Can I connect to a local MCP server? Not directly", checked 2026-10-27), and the others don't run local MCP servers either, so they don't use this one. Instead, the [MetricBridge](https://www.healthexport.dev) app **POSTs your data to a webhook** (or your own endpoint) and your automation/agent reads that JSON. Every delivery is token-authenticated.
 
