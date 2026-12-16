@@ -36,6 +36,7 @@ import { isEnvelope, openEnvelope, configuredPassphrase, EnvelopeError } from '.
 // accept "steps", "StepCount" or "HKQuantityTypeIdentifierStepCount" for step_count.
 import * as norm from './normalize.mjs';
 import * as garmin from './garmin.mjs';
+import * as hevy from './hevy.mjs';
 
 // The folder the MetricBridge iOS app exports to, as iCloud Drive mirrors it on a Mac signed in to
 // the same Apple Account.
@@ -287,20 +288,30 @@ function withGarmin(view) {
   garminView = { base: view, cache, view: merged };
   return merged;
 }
-let garminWorkouts = { base: null, cache: null, list: null };
+let liveWorkouts = { base: null, cache: null, hevyCache: null, list: null };
 function workoutsWithGarmin(list) {
-  if (DEMO || process.env.HEALTH_GARMIN === '0') return list;
-  const cache = garmin.loadCache(garmin.garminDir());
-  if (!cache) return list;
-  if (garminWorkouts.base === list && garminWorkouts.cache === cache) return garminWorkouts.list;
-  const fromGarmin = Object.values(cache.activities ?? {}).map(garmin.workoutFromActivity).filter(Boolean);
-  const merged = fromGarmin.length ? garmin.dedupWorkouts([...(Array.isArray(list) ? list : []), ...fromGarmin]) : list;
-  garminWorkouts = { base: list, cache, list: merged };
+  if (DEMO) return list;
+  const cache = process.env.HEALTH_GARMIN === '0' ? null : garmin.loadCache(garmin.garminDir());
+  const hc = hevySynced() ? hevy.loadCache(hevy.hevyDir()) : null;
+  if (!cache && !hc) return list;
+  if (liveWorkouts.base === list && liveWorkouts.cache === cache && liveWorkouts.hevyCache === hc) return liveWorkouts.list;
+  const fromGarmin = Object.values(cache?.activities ?? {}).map(garmin.workoutFromActivity).filter(Boolean);
+  // Hevy (hevy.mjs): strength workouts with their sets, under the same duplicate rule.
+  const fromHevy = Object.values(hc?.workouts ?? {}).map(hevy.workoutFromHevy).filter(Boolean);
+  const live = [...fromGarmin, ...fromHevy];
+  const merged = live.length ? garmin.dedupWorkouts([...(Array.isArray(list) ? list : []), ...live]) : list;
+  liveWorkouts = { base: list, cache, hevyCache: hc, list: merged };
   return merged;
 }
 export const garminSynced = () => !DEMO && process.env.HEALTH_GARMIN !== '0' && !!garmin.loadCache(garmin.garminDir());
 /** Garmin has synced at least one activity: only then does get_workouts have something without the app's file. */
 const garminHasWorkouts = () => garminSynced() && Object.keys(garmin.loadCache(garmin.garminDir())?.activities ?? {}).length > 0;
+// ---- Hevy (hevy.mjs) ----
+// Same contract as Garmin: read-only joins over a local cache, off in demo mode, off with
+// HEALTH_HEVY=0, and a no-op until Hevy has been synced on this machine.
+export const hevySynced = () => !DEMO && process.env.HEALTH_HEVY !== '0' && !!hevy.loadCache(hevy.hevyDir());
+export const hevyCache = () => (hevySynced() ? hevy.loadCache(hevy.hevyDir()) : null);
+const hevyHasWorkouts = () => Object.keys(hevyCache()?.workouts ?? {}).length > 0;
 
 /// The prototype-less view of the last parsed cache, keyed on the parsed object's identity so it is
 /// invalidated exactly when `readJSONCached` re-reads the file.
@@ -683,6 +694,8 @@ export async function status() {
     // Garmin Connect through the Personal API (garmin.mjs): configured, last sync, coverage. Absent
     // in demo mode. Never touches the network; the server's background sync does that.
     ...(!DEMO && { garmin: garmin.status() }),
+    // Hevy through the user's own API key (hevy.mjs): configured, last sync, workouts. Absent in demo.
+    ...(!DEMO && { hevy: hevy.status() }),
     note: (p.required && !p.ok)
       ? 'Locked: set PAIRING_SECRET to the code shown in the iOS app (Settings → Agent pairing → scan/paste).'
       : undefined,
@@ -1979,11 +1992,21 @@ const WORKOUTS_MAX_LIMIT = 200;
 // end yields an empty final page instead of a silent restart from page one.
 const workoutKey = (w) => `${String(w.start ?? '')}#${String(w.id ?? '')}`;
 
-const hasDetail = (w) => !!w.garmin || (Array.isArray(w.alsoRecordedBy) && w.alsoRecordedBy.some((x) => x.garmin));
+const hasSets = (w) => Array.isArray(w?.strength?.exercises);
+const hasDetail = (w) => !!w.garmin || hasSets(w) || (Array.isArray(w.alsoRecordedBy) && w.alsoRecordedBy.some((x) => x.garmin || hasSets(x)));
+/** Without detail:true a workout keeps a one-line-per-exercise summary of its sets (Hevy): name,
+ *  set counts, volume and best estimate; every set comes with detail:true or get_strength_log. */
+const strengthSummary = ({ exercises, ...rest }) => ({
+  ...rest,
+  exercises: exercises.map((e) => ({ name: e.name, sets: e.sets?.length ?? 0, workingSets: (e.sets ?? []).filter((x) => x.kind === 'working').length,
+    ...(e.volumeKg != null && { volumeKg: e.volumeKg }), ...(e.bestEstimateKg != null && { bestEstimateKg: e.bestEstimateKg }) })),
+});
 function stripDetail(w) {
   if (!hasDetail(w)) return w;
   const { garmin: _g, ...rest } = w;
-  if (Array.isArray(rest.alsoRecordedBy)) rest.alsoRecordedBy = rest.alsoRecordedBy.map(({ garmin: _x, ...c }) => c);
+  if (hasSets(rest)) rest.strength = strengthSummary(rest.strength);
+  // A copy under alsoRecordedBy drops its sets entirely when the winner already carries them.
+  if (Array.isArray(rest.alsoRecordedBy)) rest.alsoRecordedBy = rest.alsoRecordedBy.map(({ garmin: _x, strength, ...c }) => (strength && !hasSets(w) ? { ...c, strength: strengthSummary(strength) } : c));
   return rest;
 }
 /** YYYY-MM-DD of instant `ms` in IANA zone `tz` (undefined = this machine's zone), or null. */
@@ -2016,7 +2039,7 @@ export async function getWorkouts({ activityType, start, end, limit, cursor, det
   start = assertDay(start, 'start');
   end = assertDay(end, 'end');
   if (start && end && start > end) throw new Error(`start (${start}) is after end (${end})`);
-  if (!DEMO && !fileExists(WORKOUTS_FILE) && !garminHasWorkouts()) {
+  if (!DEMO && !fileExists(WORKOUTS_FILE) && !garminHasWorkouts() && !hevyHasWorkouts()) {
     return {
       available: false,
       note: `No ${WORKOUTS_FILE} found beside the daily cache. It appears once the iOS app exports workouts. Absence means workouts were not exported, not that none happened.`,
@@ -2069,7 +2092,7 @@ export async function getWorkouts({ activityType, start, end, limit, cursor, det
     // Garmin's full activity detail (zones, power, cadence, splits, sets) is opt-in for the same
     // reason: fifty of them overflow the answer budget. `detail: true` returns it.
     workouts: detail === true ? page : page.map(stripDetail),
-    ...(detail !== true && page.some(hasDetail) && { detailAvailable: page.filter(hasDetail).length, detailNote: 'Pass detail:true (with a smaller limit) for Garmin\'s full activity detail on each workout.' }),
+    ...(detail !== true && page.some(hasDetail) && { detailAvailable: page.filter(hasDetail).length, detailNote: 'Pass detail:true (with a smaller limit) for Garmin\'s full activity detail and every Hevy set (under strength) on each workout.' }),
     nextCursor,
     ...(nextCursor && {
       note: `Returned ${page.length} of ${sorted.length} matching workouts. Call again with cursor:"${nextCursor}" for the next page.`,

@@ -15,8 +15,9 @@ rm -f "$OUT"
 # healthstore.mjs since the cross-source normalisation slice.
 # garmin.mjs (Garmin Connect through the Personal API) is a hard import of server.mjs and
 # healthstore.mjs since 1.13.
+# hevy.mjs (Hevy through the user's own API key) is a hard import of server.mjs, healthstore.mjs and events.mjs.
 # httpmcp.mjs (Streamable HTTP transport, `server.mjs http`) is imported by server.mjs since 1.16.
-zip -j "$OUT" manifest.json server.mjs healthstore.mjs receiver.mjs events.mjs prompts.mjs demo.mjs envelope.mjs normalize.mjs metric-catalog.mjs garmin.mjs httpmcp.mjs >/dev/null
+zip -j "$OUT" manifest.json server.mjs healthstore.mjs receiver.mjs events.mjs prompts.mjs demo.mjs envelope.mjs normalize.mjs metric-catalog.mjs garmin.mjs hevy.mjs httpmcp.mjs >/dev/null
 echo "built $OUT ($(du -h "$OUT" | cut -f1)) — contents:"
 unzip -l "$OUT" | awk 'NR>3 && $4 {print "  " $4}' | grep -v '^\s*$' | head
 echo "install: drag $OUT into Claude Desktop → Settings → Extensions"

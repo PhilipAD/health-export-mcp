@@ -630,13 +630,21 @@ const WORKOUT_PRIORITY = ['watch', 'band', 'ring', 'phone', 'app', 'manual', 'be
 const LABEL_CLASS = { 'Apple Watch': 'watch', 'Apple device': 'watch', iPhone: 'phone', iPad: 'phone', 'Health app': 'manual',
   Apple: 'app', unknown: 'other', '': 'other', Garmin: 'watch', [SOURCE_LABEL]: 'watch', COROS: 'watch', Polar: 'watch',
   Suunto: 'watch', Amazfit: 'watch', Samsung: 'watch', Fitbit: 'band', WHOOP: 'band', Oura: 'ring', Ultrahuman: 'ring',
-  'Eight Sleep': 'bed', Withings: 'scale', Renpho: 'scale', Eufy: 'scale', Strava: 'app' };
+  'Eight Sleep': 'bed', Withings: 'scale', Renpho: 'scale', Eufy: 'scale', Strava: 'app', Hevy: 'app' };
 const classOf = (w) => LABEL_CLASS[w.source] ?? (w.source == null ? 'other' : 'app');
 const workoutKey = (w) => `${String(w.start ?? '')}#${String(w.id ?? '')}`;
+// HKWorkoutActivityType functionalStrengthTraining (20) and traditionalStrengthTraining (50). A
+// lifting app (Hevy) records every session as strength training while the Watch user may have
+// started either one, so for a pair with a Hevy copy the two count as the same type.
+const STRENGTH_TYPES = new Set([20, 50]);
+const sameType = (A, B) => A.t === B.t || ((A.hevy || B.hevy) && STRENGTH_TYPES.has(A.t) && STRENGTH_TYPES.has(B.t));
+const isHevyApi = (w) => typeof w.id === 'string' && w.id.startsWith('hevy:');
 
 /** Same activity type, overlapping by at least half of the shorter one, from DIFFERENT sources: one
  *  record (the workouts-priority winner, then the longer recording, then the key), every other copy
- *  whole under `alsoRecordedBy`. Records without a source are never merged. Idempotent. */
+ *  whole under `alsoRecordedBy`. Records without a source are never merged. Idempotent. A Hevy copy
+ *  matches functional or traditional strength training, and its `strength` (sets) is grafted onto
+ *  the winner. */
 export function dedupWorkouts(workouts) {
   const flat = [], seen = new Set();
   const add = (w) => {
@@ -646,7 +654,10 @@ export function dedupWorkouts(workouts) {
     if (!seen.has(k)) { seen.add(k); flat.push(rest); }
   };
   for (const w of workouts) { add(w); for (const c of (Array.isArray(w?.alsoRecordedBy) ? w.alsoRecordedBy : [])) add(c); }
-  const items = flat.map((w, i) => ({ i, s: Date.parse(w.start), e: Date.parse(w.end), t: Number(w.activityType ?? -1), src: w.source }))
+  // A Hevy API copy (id "hevy:…") and the envelope Hevy wrote into Apple Health share the label
+  // "Hevy" but are two recordings of one session, so the API copy counts as its own source here.
+  const srcOf = (w) => (w.source != null && isHevyApi(w) ? `${w.source} (API)` : w.source);
+  const items = flat.map((w, i) => ({ i, s: Date.parse(w.start), e: Date.parse(w.end), t: Number(w.activityType ?? -1), src: srcOf(w), hevy: w.source === 'Hevy' }))
     .filter((x) => Number.isFinite(x.s) && Number.isFinite(x.e)).sort((a, b) => a.s - b.s);
   const parent = flat.map((_, i) => i);
   const find = (x) => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
@@ -656,7 +667,7 @@ export function dedupWorkouts(workouts) {
     for (let b = a + 1; b < items.length; b++) {
       const B = items[b];
       if (B.s >= A.e) break;
-      if (B.src == null || B.src === A.src || B.t !== A.t) continue;
+      if (B.src == null || B.src === A.src || !sameType(A, B)) continue;
       const overlap = Math.min(A.e, B.e) - Math.max(A.s, B.s);
       const shorter = Math.min(A.e - A.s, B.e - B.s);
       if (shorter > 0 && overlap >= shorter * 0.5) parent[find(B.i)] = find(A.i);
@@ -664,13 +675,19 @@ export function dedupWorkouts(workouts) {
   }
   const groups = new Map();
   flat.forEach((_, i) => { const r = find(i); groups.set(r, [...(groups.get(r) ?? []), i]); });
-  const rank = (i) => [WORKOUT_PRIORITY.indexOf(classOf(flat[i])), -(Number(flat[i].duration) || 0), workoutKey(flat[i])];
-  const cmp = (x, y) => { const a = rank(x), b = rank(y); return a[0] - b[0] || a[1] - b[1] || (a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : 0); };
+  // Within a class, a copy read live from Hevy's API ranks after a recording in Apple Health: the
+  // Health copy carries the energy (and heart rate) Hevy wrote there; the API copy brings the sets.
+  const rank = (i) => [WORKOUT_PRIORITY.indexOf(classOf(flat[i])), isHevyApi(flat[i]) ? 1 : 0, -(Number(flat[i].duration) || 0), workoutKey(flat[i])];
+  const cmp = (x, y) => { const a = rank(x), b = rank(y); return a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || (a[3] < b[3] ? -1 : a[3] > b[3] ? 1 : 0); };
   const out = [];
   for (const idx of groups.values()) {
     if (idx.length === 1) { out.push(flat[idx[0]]); continue; }
     const sorted = [...idx].sort(cmp);
-    out.push({ ...flat[sorted[0]], alsoRecordedBy: sorted.slice(1).map((i) => flat[i]) });
+    const win = { ...flat[sorted[0]], alsoRecordedBy: sorted.slice(1).map((i) => flat[i]) };
+    // The winner (Apple Health or the Watch: heart rate, energy) carries the sets a lifting app
+    // recorded for the same session, so they are not buried under alsoRecordedBy.
+    if (!win.strength) { const lift = win.alsoRecordedBy.find((c) => c.strength); if (lift) win.strength = lift.strength; }
+    out.push(win);
   }
   return out.sort((a, b) => (String(a.start) < String(b.start) ? -1 : String(a.start) > String(b.start) ? 1 : 0));
 }
