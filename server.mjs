@@ -22,7 +22,7 @@ import { PROMPTS } from './prompts.mjs';
 import { DEMO } from './demo.mjs';
 import * as garmin from './garmin.mjs';
 
-const SERVER = { name: 'health-export-ai', version: '1.16.0' };
+const SERVER = { name: 'health-export-ai', version: '1.17.0' };
 const DEFAULT_PROTOCOL = '2025-06-18';
 const log = (...a) => process.stderr.write('[mcp] ' + a.join(' ') + '\n');
 
@@ -238,7 +238,7 @@ const TOOLS = [
   },
   {
     name: 'get_workouts',
-    description: 'Query the workouts cache with {activityType (a name like Running, or a raw HealthKit id like 37), start, end} filters and pagination ({limit} default 50 max 200, {cursor} from a previous nextCursor). Records are returned exactly as stored, including the newer optional keys (avgHeartRate, maxHeartRate, running dynamics, cycling power, intervals, hasRoute) when the app exported them; older caches simply lack those keys and nothing is fabricated. Also returns summary {count, byActivityType} over everything that matched.',
+    description: 'Query the workouts cache with {activityType (a name like Running, or a raw HealthKit id like 37), start, end} filters and pagination ({limit} default 50 max 200, {cursor} from a previous nextCursor). Records are returned exactly as stored, including the newer optional keys (avgHeartRate, maxHeartRate, running dynamics, cycling power, intervals, hasRoute) when the app exported them; older caches simply lack those keys and nothing is fabricated. Also returns summary {count, byActivityType} over everything that matched. start/end match the local day of each workout: its own timeZone, else the offset in its start, else the time zone of this machine.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -294,7 +294,7 @@ const TOOLS = [
   },
   {
     name: 'get_cycle_context',
-    description: 'Cycle context derived from user-logged period starts (health-cycles.json): day-in-cycle and a coarse phase label (follicular from day 1 to the observed midpoint of that cycle, luteal for the remainder). Derived from logged periods only, never predictive, and no ovulation estimate is made. Optional {date} for a single day; default returns per-day context for the last cycle.',
+    description: 'Cycle context derived from user-logged period starts (health-cycles.json): day-in-cycle and a coarse phase label (follicular from day 1 to the observed midpoint of that cycle, luteal for the remainder; phase is null once an ongoing cycle runs past the longest logged one, or 45 days). Derived from logged periods only, never predictive, and no ovulation estimate is made. Optional {date} for a single day; default returns per-day context for the last cycle up to today (local), at most 120 days, with truncated:true when cut.',
     inputSchema: { type: 'object', properties: { date: DATE } },
     handler: (a) => ev.getCycleContext(a),
   },
@@ -316,7 +316,7 @@ const TOOLS = [
   // ---- canonical naming and units (cross-source normalisation, first slice) ----
   {
     name: 'resolve_metric',
-    description: "Look a metric name up in the canonical naming and unit table. Accepts the export's own name (step_count), a HealthKit identifier (StepCount, HKQuantityTypeIdentifierStepCount), a display title (Step Count) or a common alias (steps, hrv, spo2, weight) and returns the canonical metric, its unit (percentages are 0 to 1 fractions), the unit variants other apps use with the exact formula into the canonical unit, and whether this export holds it. Pass {value, unit} to convert one value, e.g. 180 lb to kg. A word naming several metrics (distance, calories) comes back ambiguous with candidates, and a different measure (RMSSD vs the SDNN that Apple Health stores) is refused with the reason: nothing is guessed. get_health_metrics, get_trends, compare_periods, get_structured_export and correlate_metrics accept the same aliases and report `resolvedFrom` when they used one; other tools take the export's own names. The export holds one value per metric per day, merged across sources by Apple Health, so this tool states honestly whether per-source disagreement can be seen in the file (exports that record per-source attribution carry `src`/`by` and a `sources` block; others report it as not available) rather than inventing it.",
+    description: "Look a metric name up in the canonical naming and unit table. Accepts the export's own name (step_count), a HealthKit identifier (StepCount, HKQuantityTypeIdentifierStepCount), a display title (Step Count) or a common alias (steps, hrv, spo2, weight) and returns the canonical metric, its unit (percentages are 0 to 1 fractions), the unit variants other apps use with the exact formula into the canonical unit, and whether this export holds it. Pass {value, unit} to convert one value, e.g. 180 lb to kg. A word naming several metrics (distance, calories) comes back ambiguous with candidates: nothing is guessed. RMSSD (rmssd, hrv_rmssd) resolves to its own metric, heart_rate_variability_rmssd; only converting an RMSSD value into SDNN (heart_rate_variability, Apple Health's HRV) or back is refused, because no conversion exists. get_health_metrics, get_trends, compare_periods, get_structured_export and correlate_metrics accept the same aliases and report `resolvedFrom` when they used one; other tools take the export's own names. Each daily point is the value of the source that won that day; current app builds record which source that was (`src`) and every source's own value (`by`), which the data tools pass through, rolled-up buckets included, and this tool adds a `sources` block. sourceMerge says whether this export carries that attribution (older exports do not) rather than inventing it.",
     inputSchema: {
       type: 'object',
       properties: {

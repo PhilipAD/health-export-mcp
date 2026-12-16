@@ -664,9 +664,30 @@ export async function getStrengthLog({ exercise, start, end } = {}) {
 
 // ---- cycle context ---------------------------------------------------------
 
-const CYCLE_BASIS = 'Derived from logged periods, not predictive. Phase labels are coarse: follicular from day 1 to the observed midpoint of that cycle (day 14 for the ongoing cycle, whose length is not yet observed), luteal for the remainder. No ovulation estimate is made.';
+const CYCLE_BASIS = 'Derived from logged periods, not predictive. Phase labels are coarse: follicular from day 1 to the observed midpoint of that cycle (day 14 for the ongoing cycle, whose length is not yet observed), luteal for the remainder. Once an ongoing cycle runs past the longest logged cycle (45 days when none is complete), phase is null: a period has probably not been logged. No ovulation estimate is made.';
 
-function cycleDayContext(date, starts) {
+/** Days an ongoing cycle may run before its phase is withheld, when no complete cycle is logged. */
+const CYCLE_UNOBSERVED_MAX = 45;
+/** Most per-day rows the default answer lists. */
+const CYCLE_DAYS_CAP = 120;
+
+/** Longest complete cycle in `starts` (days), or null when fewer than two starts are logged. */
+function longestObservedCycle(starts) {
+  let max = null;
+  for (let i = 1; i < starts.length; i++) {
+    const len = Math.round((Date.parse(starts[i]) - Date.parse(starts[i - 1])) / 86400000);
+    if (len > 0 && (max === null || len > max)) max = len;
+  }
+  return max;
+}
+
+/** Today's date where this server runs (local, not UTC: at 17:00 in California UTC is tomorrow). */
+export function localToday(now = new Date()) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+}
+
+function cycleDayContext(date, starts, longest = longestObservedCycle(starts)) {
   // starts is ascending. Find the last start <= date.
   let idx = -1;
   for (let i = 0; i < starts.length; i++) if (starts[i] <= date) idx = i;
@@ -676,17 +697,25 @@ function cycleDayContext(date, starts) {
   const dayInCycle = Math.round((Date.parse(date) - Date.parse(start)) / 86400000) + 1;
   const observedLength = next ? Math.round((Date.parse(next) - Date.parse(start)) / 86400000) : null;
   const midpoint = observedLength ? Math.floor(observedLength / 2) : 14;
+  // An ongoing cycle with no next start logged used to read "luteal" for ever (day 206 included).
+  // Past the longest cycle this person has logged, the likeliest story is an unlogged period, so no
+  // phase is claimed.
+  const limit = longest ?? CYCLE_UNOBSERVED_MAX;
+  const overdue = !next && dayInCycle > limit;
   return {
     date,
     cycleStart: start,
     dayInCycle,
-    phase: dayInCycle <= midpoint ? 'follicular' : 'luteal',
+    phase: overdue ? null : dayInCycle <= midpoint ? 'follicular' : 'luteal',
     observedCycleLengthDays: observedLength,
     ongoing: !next,
+    ...(overdue && {
+      phaseNote: `Day ${dayInCycle} of a cycle with no later start logged, longer than ${longest ? `the longest logged cycle (${longest} days)` : `${CYCLE_UNOBSERVED_MAX} days`}. A period has probably not been logged, so no phase is given.`,
+    }),
   };
 }
 
-export async function getCycleContext({ date } = {}) {
+export async function getCycleContext({ date, _now } = {}) {
   assertUnlocked();
   date = assertDay(date, 'date');
   const file = loadCyclesFile();
@@ -715,16 +744,30 @@ export async function getCycleContext({ date } = {}) {
   // Default: per-day context for the last cycle, from its start through the current day (in demo
   // mode the fixed synthetic anchor, so demo answers stay deterministic).
   const lastStart = starts[starts.length - 1];
-  const today = DEMO ? '2026-08-18' : new Date().toISOString().slice(0, 10);
+  const today = DEMO ? '2026-08-18' : localToday(_now ?? new Date());
   const until = today >= lastStart ? today : lastStart;
-  const days = [];
-  for (let d = lastStart; d <= until && days.length < 120; d = addDays(d, 1)) {
-    days.push(cycleDayContext(d, starts));
-  }
+  const longest = longestObservedCycle(starts);
+  const all = [];
+  for (let d = lastStart; d <= until; d = addDays(d, 1)) all.push(d);
+  // The list runs from day 1 and stops at CYCLE_DAYS_CAP rows; a longer cycle says so (it used to
+  // stop silently) and points at `date` for the days left out.
+  const shown = all.slice(0, CYCLE_DAYS_CAP);
+  const days = shown.map((d) => cycleDayContext(d, starts, longest));
+  const omitted = all.length - shown.length;
   return {
     available: true,
     cycleStarts: starts,
-    lastCycle: { start: lastStart, days },
+    lastCycle: {
+      start: lastStart,
+      totalDays: all.length,
+      days,
+      ...(omitted > 0 && {
+        truncated: true,
+        omittedDays: omitted,
+        truncatedNote: `This cycle has run ${all.length} days (through ${until}); only the first ${CYCLE_DAYS_CAP} (to ${shown.at(-1)}) are listed. Pass date for any later day, today included.`,
+      }),
+    },
+    today,
     basis: CYCLE_BASIS,
   };
 }
