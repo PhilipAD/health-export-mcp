@@ -23,7 +23,8 @@
 
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { readJSONCached, assertUnlocked, assertDay, dataPath, encryptionStatus } from './healthstore.mjs';
+import { readJSONCached, assertUnlocked, assertDay, dataPath, encryptionStatus, hevyCache } from './healthstore.mjs';
+import { strengthSessions as hevyStrengthSessions } from './hevy.mjs';
 import { DEMO, demoData } from './demo.mjs';
 import { sealEnvelope, configuredPassphrase, EnvelopeError } from './envelope.mjs';
 
@@ -587,6 +588,9 @@ function collapseDuplicateSessions(sessions) {
 const STRENGTH_MAX_SESSIONS = 150;
 const STRENGTH_NOTE = 'Logged by hand in the MetricBridge app, never read from Apple Health. Load is in kilograms; a set without kg is bodyweight with nothing added. Warm-up sets (kind "warmup") are listed but left out of volumeKg, workingSets and every estimate. bestEstimateKg is the Epley estimate, load x (1 + reps / 30), from working sets of 10 reps or fewer: an estimate, never a load to attempt. An exercise name is the user\'s own text or the app\'s English preset name. workoutId, when present, is the id of the Apple Health workout the session was logged against (see get_workouts). Sessions are attributed to the local day they were logged for.';
 
+const HEVY_NOTE = 'Sessions with source "Hevy" were read from Hevy with the user\'s own API key (see get_mcp_status.hevy): Hevy\'s normal, dropset and failure sets are kind "working" (hevyType keeps dropset or failure), its warm-up sets kind "warmup", load in kilograms, and volumeKg, workingSets and bestEstimateKg are computed here with the same formulas. A Hevy session that overlaps a session logged in the MetricBridge app by half or more is left out (hevy.skippedAsDuplicate): the app\'s copy is the one listed. records and routines come from the app\'s log only. A Hevy session\'s day is its local day on this computer.';
+const HEVY_ONLY_NOTE = 'Load is in kilograms; a set without kg is bodyweight with nothing added. Warm-up sets (kind "warmup") are listed but left out of volumeKg, workingSets and every estimate. bestEstimateKg is the Epley estimate, load x (1 + reps / 30), from working sets of 10 reps or fewer: an estimate, never a load to attempt.';
+
 const sameName = (a, b) => typeof a === 'string' && a.trim().toLocaleLowerCase('en') === b;
 
 export async function getStrengthLog({ exercise, start, end } = {}) {
@@ -598,11 +602,16 @@ export async function getStrengthLog({ exercise, start, end } = {}) {
     throw new Error('exercise must be a string, e.g. "Back squat"');
   }
   const wanted = exercise?.trim() ? exercise.trim().toLocaleLowerCase('en') : null;
-  const file = loadStrengthFile();
-  if (!file) {
+  const loaded = loadStrengthFile();
+  // Hevy (hevy.mjs), when the user synced it with their own key: its sessions join the log.
+  const hc = DEMO ? null : hevyCache();
+  if (!loaded && !hc) {
     return absent(STRENGTH_FILE, 'The strength log appears when the user switches on Training > Include in exports in the iOS app and exports to iCloud Drive or a folder, or switches on Strength log for the local network destination (Settings > Local network). It is off by default.');
   }
-  const all = file.sessions.filter((s) => s && typeof s.day === 'string' && Array.isArray(s.exercises));
+  const file = loaded ?? { sessions: [] };
+  const appSessions = file.sessions.filter((s) => s && typeof s.day === 'string' && Array.isArray(s.exercises));
+  const fromHevy = hc ? hevyStrengthSessions(hc, appSessions) : null;
+  const all = fromHevy ? [...appSessions, ...fromHevy.sessions.filter((s) => s.day)] : appSessions;
   let sessions = all;
   if (start) sessions = sessions.filter((s) => s.day >= start);
   if (end) sessions = sessions.filter((s) => s.day <= end);
@@ -647,8 +656,13 @@ export async function getStrengthLog({ exercise, start, end } = {}) {
     // exercise filter, only the routines that include it. Absent from files written before routines.
     routines,
     routinesNote: 'routines are templates the user saved in the app (name, exercises, planned sets with reps, kind and kg; kg absent for bodyweight). A session started from one carries its routineId. They are the user\'s own plans, not a programme the app recommends.',
-    note: STRENGTH_NOTE,
+    note: loaded ? STRENGTH_NOTE : HEVY_ONLY_NOTE,
+    ...(fromHevy && {
+      hevy: { sessions: fromHevy.sessions.length, skippedAsDuplicate: fromHevy.skipped, syncedAt: hc.syncedAt ?? null },
+    }),
   };
+  if (fromHevy) out.note += ' ' + HEVY_NOTE;
+  if (!loaded) out.note += ' No health-strength.json was exported (the in-app log is opt-in), so every session here is from Hevy.';
   if (wanted) {
     out.note += ' With an exercise filter each session lists only that exercise; the session-level volumeKg and workingSets still cover the whole session.';
   }
@@ -657,7 +671,7 @@ export async function getStrengthLog({ exercise, start, end } = {}) {
     const planned = routines.length
       ? ` It is planned in ${routines.length} saved routine${routines.length === 1 ? '' : 's'} (listed in routines) but not logged${start || end ? ' in this range' : ''} yet.`
       : '';
-    out.note = `No session${start || end ? ' in this range' : ''} includes an exercise named "${exercise.trim()}".${planned} Names match case-insensitively but exactly; knownExercises lists every name in the log and in saved routines. ` + STRENGTH_NOTE;
+    out.note = `No session${start || end ? ' in this range' : ''} includes an exercise named "${exercise.trim()}".${planned} Names match case-insensitively but exactly; knownExercises lists every name in the log and in saved routines. ` + (loaded ? STRENGTH_NOTE : HEVY_ONLY_NOTE) + (fromHevy ? ' ' + HEVY_NOTE : '');
   }
   return out;
 }

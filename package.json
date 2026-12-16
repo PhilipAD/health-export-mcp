@@ -55,6 +55,7 @@
     "normalize.mjs",
     "metric-catalog.mjs",
     "garmin.mjs",
+    "hevy.mjs",
     "httpmcp.mjs",
     "prompts.mjs",
     "demo.mjs",

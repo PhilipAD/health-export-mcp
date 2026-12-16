@@ -306,6 +306,22 @@ What you get, and the rules:
 
 Garmin's Personal API is for one person's own data in their own tools, which is exactly this setup. Read the terms Garmin shows when you create the key: they are yours to accept.
 
+## Hevy, live
+
+Hevy's Apple Health sync writes only the workout itself (type, duration, calories), never the exercises, sets, reps or loads, so an agent reading Apple Health cannot see what you lifted. With your own Hevy API key the server reads your Hevy workouts directly and merges them in.
+
+1. The Hevy API needs **Hevy Pro**. In Hevy open **Settings > Developer** and copy your API key.
+2. Run `npx health-export-mcp hevy auth` and paste it at the hidden prompt. The server checks it with Hevy before saving it, owner-only (`~/.config/health-export-mcp/hevy/api-key`, mode 600). Or set `HEVY_API_KEY` (or `HEVY_API_KEY_FILE`, which must be mode 600) in the server's environment.
+3. Restart your MCP client. The server reads every workout in the background, then picks up new, edited and deleted ones every 6 hours while it runs. `npx health-export-mcp hevy sync` pulls on demand (`--full` reads everything again); `get_mcp_status` shows the last sync.
+
+What you get, and the rules:
+
+- **Apple Health wins.** A Hevy workout is a strength workout (`source: "Hevy"`, `id: "hevy:…"`) in `get_workouts`, under the same duplicate rule as Garmin. When your Watch or Apple Health has the same session (functional or traditional strength training), that record wins, because it carries heart rate and energy, and Hevy's exercises and sets are grafted onto it under `strength`. `get_workouts` shows a per-exercise summary; `detail: true` lists every set.
+- **Sets in the strength log.** `get_strength_log` lists Hevy sessions next to the app's own log, each with `source: "Hevy"`: normal, dropset and failure sets are working sets, warm-ups are warm-ups, load in kg, with the same volume and Epley estimate. A Hevy session that overlaps one you logged in the app by half or more is left out, so a workout logged twice counts once.
+- **Read-only and local.** The server only reads (it never calls a Hevy write endpoint). The key and the synced cache stay in `~/.config` on your computer, never in the iCloud folder and never on any server of ours. Your Hevy data goes only to the AI client you connect this server to. Media, routines and account details are not stored. `HEALTH_HEVY=0` ignores Hevy entirely.
+
+Hevy's developer terms allow a personal API key that reads only your own account, which is this setup. Hevy is a trademark of its owner; this project is not affiliated with or endorsed by Hevy.
+
 **Strava** is deliberately not read live. Strava's API Policy (2026, sections 5.3 and 5.16) forbids any MCP server other than Strava's own from exposing Strava data, and forbids putting it into an AI's context. Two ways that stay inside the rules: Strava's official MCP, if you subscribe, next to this server; and the app's **Settings > Past workouts** import of your Strava account export, which is your file, not API data.
 
 ## Privacy & security
@@ -319,7 +335,7 @@ adds nothing. No network call is involved and nothing is sent anywhere.
 - **Local-first.** It runs on your machine over stdio. There is **no developer server** in the path. The optional `http` mode serves your own machine's data to clients you give the URL and token to, read-only and token-gated (see [Remote MCP](#remote-mcp-streamable-http-grok-and-url-only-clients)).
 - **Optional pairing.** Set `PAIRING_SECRET` to the code the iOS app shows (Settings → Agent pairing) to gate access.
 - **Encrypted exports (optional).** If you switch on Export encryption in the iOS app, set `HEALTH_EXPORT_PASSPHRASE` (or `HEALTH_EXPORT_PASSPHRASE_FILE`) to the same passphrase and the server decrypts on your machine. See [Encrypted exports](#encrypted-exports).
-- **No telemetry.** The server makes no network requests of its own. The one exception is opt-in: once you save a Garmin Personal API key (see [Garmin Connect, live](#garmin-connect-live)), it calls Garmin's official API with your key, and nothing else. `get_mcp_status` always includes one static link to the companion app's website (and its App Store page), so the bridge is attributable back to install. Both links carry fixed campaign labels (`utm_source=mcp`, `utm_medium=agent-tool`, `utm_campaign=mcp-unlock`; `ct=mcpserver`, `ppid=…`) that are identical for every user and contain nothing about you or your data; they only count if you choose to open one.
+- **No telemetry.** The server makes no network requests of its own. The exceptions are opt-in: once you save a Garmin Personal API key (see [Garmin Connect, live](#garmin-connect-live)) or a Hevy API key (see [Hevy, live](#hevy-live)), it calls that service's official API with your key, and nothing else. `get_mcp_status` always includes one static link to the companion app's website (and its App Store page), so the bridge is attributable back to install. Both links carry fixed campaign labels (`utm_source=mcp`, `utm_medium=agent-tool`, `utm_campaign=mcp-unlock`; `ct=mcpserver`, `ppid=…`) that are identical for every user and contain nothing about you or your data; they only count if you choose to open one.
 - **Auditable.** Zero runtime dependencies, about 4,000 lines of plain ES modules and no build step: what's on npm is what's in this repo, and npm provenance links each tarball to the commit and workflow that built it.
 - **Signed releases.** Hosted artifacts are minisign-signed and checksummed, see [Verifying releases](#verifying-releases).
 

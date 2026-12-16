@@ -21,6 +21,7 @@ import * as ev from './events.mjs';
 import { PROMPTS } from './prompts.mjs';
 import { DEMO } from './demo.mjs';
 import * as garmin from './garmin.mjs';
+import * as hevy from './hevy.mjs';
 
 const SERVER = { name: 'health-export-ai', version: '1.17.0' };
 const DEFAULT_PROTOCOL = '2025-06-18';
@@ -246,7 +247,7 @@ const TOOLS = [
         start: DATE, end: DATE,
         limit: { type: 'integer', description: 'Workouts per page (default 50, max 200).' },
         cursor: { type: 'string', description: 'Opaque cursor from a previous call\'s nextCursor.' },
-        detail: { type: 'boolean', description: 'Include each Garmin Connect workout\'s full detail under `garmin` (heart-rate and power zones, cadence, running dynamics, splits, training effect, strength sets). Off by default; the answer says how many workouts have it. Use with a smaller limit.' },
+        detail: { type: 'boolean', description: 'Include each Garmin Connect workout\'s full detail under `garmin` (heart-rate and power zones, cadence, running dynamics, splits, training effect, strength sets) and every Hevy set under `strength` (without it, a per-exercise summary). Off by default; the answer says how many workouts have it. Use with a smaller limit.' },
       },
     },
     _meta: BIG_RESULT_META,
@@ -267,7 +268,7 @@ const TOOLS = [
   },
   {
     name: 'get_strength_log',
-    description: "The strength log the user keeps in the MetricBridge app (health-strength.json, opt-in, off by default): each session with its exercises and every set as entered (reps, kg, warmup or working, RPE), plus volumeKg, workingSets and an Epley bestEstimateKg per exercise, all-time records per exercise, and the routines the user saved (their own templates). Filters: {exercise (exact name, case-insensitive, e.g. \"Back squat\"), start, end (local days, inclusive)}. Sessions come oldest first; above 150 matches the most recent 150 are listed and `sessionsOmitted` counts the rest. An unknown exercise returns count 0 with `knownExercises`. Logged by hand, never read from Apple Health; when the file is missing the answer is available:false, which means the user has not switched the export on, not that they do not train.",
+    description: "The strength log the user keeps in the MetricBridge app (health-strength.json, opt-in, off by default): each session with its exercises and every set as entered (reps, kg, warmup or working, RPE), plus volumeKg, workingSets and an Epley bestEstimateKg per exercise, all-time records per exercise, and the routines the user saved (their own templates). Filters: {exercise (exact name, case-insensitive, e.g. \"Back squat\"), start, end (local days, inclusive)}. Sessions come oldest first; above 150 matches the most recent 150 are listed and `sessionsOmitted` counts the rest. An unknown exercise returns count 0 with `knownExercises`. Logged by hand, never read from Apple Health. When the user synced Hevy with their own key, Hevy sessions join with source \"Hevy\". When neither exists the answer is available:false, which means the user has not switched the export on, not that they do not train.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -489,6 +490,9 @@ Usage:
   node server.mjs garmin sync [--days N]
                                       pull the last N days (default 30) from Garmin Connect into the local cache
   node server.mjs garmin status       what is synced, and when
+  node server.mjs hevy auth           save a Hevy API key (Hevy Pro > Settings > Developer), checked with Hevy first
+  node server.mjs hevy sync [--full]  pull new, edited and deleted Hevy workouts into the local cache (--full: all again)
+  node server.mjs hevy status         what is synced, and when
   node server.mjs --help              this text
 
 Environment:
@@ -510,7 +514,11 @@ Environment:
   GARMIN_PERSONAL_API_BASE_URL  https://personal.connectapi.garmin.cn for Garmin China accounts
   HEALTH_GARMIN_DIR          where the Garmin cache and token live (default ~/.config/health-export-mcp/garmin)
   HEALTH_GARMIN_SYNC_HOURS   background Garmin sync interval while the server runs (default 6)
-  HEALTH_GARMIN=0            ignore Garmin entirely`);
+  HEALTH_GARMIN=0            ignore Garmin entirely
+  HEVY_API_KEY               Hevy API key (else HEVY_API_KEY_FILE, else ~/.config/health-export-mcp/hevy/api-key, mode 600)
+  HEALTH_HEVY_DIR            where the Hevy cache lives (default ~/.config/health-export-mcp/hevy)
+  HEALTH_HEVY_SYNC_HOURS     background Hevy sync interval while the server runs (default 6)
+  HEALTH_HEVY=0              ignore Hevy entirely`);
 }
 
 async function doctor() {
@@ -608,6 +616,7 @@ function serveStdio() {
     import('./receiver.mjs').then((r) => r.startReceiver()).catch((e) => log('receiver failed:', e.message));
   }
   startGarminSync();
+  startHevySync();
   let buffer = '';
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (chunk) => {
@@ -664,6 +673,74 @@ function startGarminSync(env = process.env) {
   };
   tick();
   setInterval(tick, 15 * 60 * 1000).unref();
+}
+
+// ---- Hevy (hevy.mjs) ----
+// Same shape as Garmin: no tool reaches the network; with the user's own Hevy API key the server
+// syncs in the background (full the first time, then edit and delete events since the last sync).
+// The interval check runs at a random minute offset per process so many servers do not hit Hevy's
+// per-IP limit (1000 requests per 5 minutes) on the same minute.
+async function syncHevyNow({ full = false, env = process.env, fetchImpl, now = Date.now() } = {}) {
+  if (DEMO) throw new Error('Hevy is not synced in demo mode: it would mix real data into synthetic data.');
+  const k = hevy.resolveKey(env);
+  if (!k.key) return { synced: false, setup: hevy.SETUP_STEPS };
+  const dir = hevy.hevyDir(env);
+  const client = new hevy.HevyClient({ apiKey: k.key, base: hevy.baseUrl(env), ...(fetchImpl && { fetchImpl }) });
+  const r = await hevy.syncHevy({ client, dir, now, full });
+  return { synced: true, ...r, status: hevy.status({ env, dir, now }) };
+}
+
+function startHevySync(env = process.env) {
+  if (DEMO || env.HEALTH_HEVY === '0') return;
+  let k;
+  try { k = hevy.resolveKey(env); } catch (e) { log('hevy:', e.message); return; }
+  if (!k.key) return;
+  const hours = Math.min(Math.max(Number(env.HEALTH_HEVY_SYNC_HOURS) || 6, 1), 168);
+  const jitterMs = Math.floor(Math.random() * 60) * 60000;   // 0 to 59 minutes, fixed for this process
+  let running = false, stop = false;
+  const tick = async (first = false) => {
+    if (running || stop) return;
+    const c = hevy.loadCache(hevy.hevyDir(env));
+    const ageMs = c?.syncedAt ? Date.now() - Date.parse(c.syncedAt) : Infinity;
+    // At start a missing or stale cache syncs at once; after that, the interval plus this process's offset.
+    if (ageMs < hours * 36e5 + (first ? 0 : jitterMs)) return;
+    running = true;
+    try {
+      const r = await syncHevyNow({ env });
+      log(`hevy: synced (${r.mode}, ${r.fetched.updated} updated, ${r.fetched.deleted} deleted, ${r.workouts} workouts, ${r.requests} requests)`);
+    } catch (e) {
+      log('hevy sync failed:', e.message);
+      if (e.kind === 'key_refused') stop = true;   // a refused key will not start working by itself
+    } finally { running = false; }
+  };
+  tick(true);
+  setInterval(tick, 15 * 60 * 1000).unref();
+}
+
+async function hevyCommand(argv) {
+  const sub = argv[1];
+  const out = (o) => process.stdout.write(JSON.stringify(o, null, 2) + '\n');
+  try {
+    if (sub === 'auth') {
+      const key = await readSecret('Paste your Hevy API key (Hevy > Settings > Developer; input hidden): ');
+      if (!key || /\s/.test(key)) { process.stderr.write('No key, or the key contains spaces. Nothing saved.\n'); process.exit(1); }
+      const client = new hevy.HevyClient({ apiKey: key, base: hevy.baseUrl() });
+      await client.verify();   // checked with Hevy BEFORE it is saved
+      const file = hevy.saveKey(key);
+      process.stderr.write(`Hevy accepted the key. Saved to ${file} (readable only by you).\nThe MCP server now syncs Hevy by itself; to pull now, run \`npx health-export-mcp hevy sync\`.\n`);
+      process.exit(0);
+    } else if (sub === 'sync') {
+      const r = await syncHevyNow({ full: argv.includes('--full') });
+      out(r); process.exit(r.synced ? 0 : 1);
+    } else if (sub === 'status') {
+      out(hevy.status()); process.exit(0);
+    }
+    process.stderr.write('Usage: health-export-mcp hevy auth | sync [--full] | status\n');
+    process.exit(2);
+  } catch (e) {
+    process.stderr.write(`Hevy: ${e.message}\n`);
+    process.exit(1);
+  }
 }
 
 async function readSecret(prompt) {
@@ -742,6 +819,8 @@ if (IS_MAIN) {
     statusCommand(argv);
   } else if (argv[0] === 'garmin') {
     await garminCommand(argv);
+  } else if (argv[0] === 'hevy') {
+    await hevyCommand(argv);
   } else if (argv[0] === 'http') {
     // Streamable HTTP instead of stdio. Same handle(), same tools; write tools hidden unless
     // HEALTH_HTTP_ALLOW_WRITES=1. Refuses to start without a strong token.
@@ -752,6 +831,7 @@ if (IS_MAIN) {
       import('./receiver.mjs').then((r) => r.startReceiver()).catch((e) => log('receiver failed:', e.message));
     }
     startGarminSync();
+    startHevySync();
     log(`ready (http): ${TOOLS.length} tools, ${PROMPTS.length} prompts, source: ${store.sourceLabel()}`);
   } else if (argv[0] === 'receive') {
     // Standalone receiver: no MCP stdio, just the LAN listener. receiver.mjs binds 127.0.0.1
@@ -768,4 +848,4 @@ if (IS_MAIN) {
   }
 }
 
-export { TOOLS, SERVER, ANNOTATIONS, WRITE_ANNOTATIONS, REMOVE_ANNOTATIONS, handle, syncGarminNow };
+export { TOOLS, SERVER, ANNOTATIONS, WRITE_ANNOTATIONS, REMOVE_ANNOTATIONS, handle, syncGarminNow, syncHevyNow };
