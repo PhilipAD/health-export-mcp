@@ -33,6 +33,7 @@ import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { isEnvelope, openEnvelopeJSON, sealEnvelope, parseHeader, configuredPassphrase, EnvelopeError } from './envelope.mjs';
+import { dedupWorkouts } from './garmin.mjs';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const MAX_BODY = 64 * 1024 * 1024;
@@ -320,10 +321,23 @@ export function workoutKey(w) {
 }
 
 export function mergeWorkouts(existing, incoming) {
-  const byKey = new Map();
-  for (const w of Array.isArray(existing) ? existing : []) if (w && typeof w === 'object') byKey.set(workoutKey(w), w);
-  for (const w of incoming) byKey.set(workoutKey(w), w);
-  return [...byKey.values()].sort((a, b) => String(a.start).localeCompare(String(b.start))).slice(-MAX_WORKOUTS_FILE);
+  // Merging by key alone kept a stale top-level copy: a Strava copy pushed first stayed a workout of
+  // its own after the Watch copy arrived carrying it under `alsoRecordedBy`, so one run was listed
+  // twice (M6). Every copy, nested ones included, is flattened by key (this push's version wins over
+  // the one on disk), then the same cross-source dedup the app and the Garmin merge use regroups them.
+  const flat = new Map();
+  const put = (w) => {
+    if (!w || typeof w !== 'object') return;
+    for (const c of [w, ...(Array.isArray(w.alsoRecordedBy) ? w.alsoRecordedBy : [])]) {
+      if (!c || typeof c !== 'object' || Array.isArray(c)) continue;
+      const { alsoRecordedBy, ...rest } = c;
+      flat.set(workoutKey(rest), rest);
+    }
+  };
+  for (const w of Array.isArray(existing) ? existing : []) put(w);
+  for (const w of incoming) put(w);
+  return dedupWorkouts([...flat.values()])
+    .sort((a, b) => String(a.start).localeCompare(String(b.start))).slice(-MAX_WORKOUTS_FILE);
 }
 
 function writeWorkouts(dir, doc, passphrase = configuredPassphrase(), sealFresh = false) {

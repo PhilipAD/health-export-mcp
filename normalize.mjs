@@ -8,14 +8,15 @@
 //
 // Honesty rules, each enforced below and pinned by normalize.test.mjs:
 //   * An alias is only listed when it names the SAME measure. A related but different measure is
-//     refused with the reason (RMSSD is not the SDNN that Apple Health stores as HRV).
+//     refused with the reason. RMSSD is its own metric (heart_rate_variability_rmssd); what is
+//     refused is turning an RMSSD value into SDNN or back, because no conversion exists.
 //   * A generic word that could mean several metrics ("distance", "calories", "temperature") is
 //     reported as ambiguous with its candidates. It is never silently resolved to one of them.
 //   * A unit the table does not know is refused, never guessed. A conversion that depends on the
 //     substance (glucose mmol/L to mg/dL) is offered only for that metric.
-//   * The daily cache holds ONE value per metric per day, already merged across every source by
-//     Apple Health. Per-source values are not in the export, so nothing here claims to detect or
-//     reconcile a disagreement between sources: SOURCE_MERGE says so in every answer.
+//   * Each daily point is the value of the source that won that day. Current app builds record
+//     which source that was (`src`) and every source's own value (`by`); older exports do not, and
+//     sourceMerge() says which case an answer is in rather than claiming either.
 import { METRIC_CATALOG, NEWER_OS_METRICS } from './metric-catalog.mjs';
 
 /** Canonical rows keyed by id, prototype-less so "constructor" is not a metric. */
@@ -338,6 +339,14 @@ export function convertToCanonical(id, value, unit) {
   const variant = (UNIT_VARIANTS[canonicalUnit] || [])
     .filter((x) => !x.only || x.only === id)
     .find((x) => x.spellings.includes(u));
+  // The one HRV refusal that stays: RMSSD and SDNN are different statistics of the beat-to-beat
+  // intervals, both in milliseconds, and no formula turns one into the other.
+  const hrvStat = nameKey(u).replace(/^(hrv|heart_rate_variability)_?/, '').replace(/_?ms$/, '');
+  if ((id === 'heart_rate_variability' && hrvStat === 'rmssd') || (id === 'heart_rate_variability_rmssd' && hrvStat === 'sdnn')) {
+    const [from, to] = id === 'heart_rate_variability' ? ['RMSSD', 'SDNN'] : ['SDNN', 'RMSSD'];
+    throw new Error(`No conversion exists from ${from} to ${to}: they are different statistics of the same heartbeats, not two units of one. ` +
+      `Read ${from} as its own metric (${from === 'RMSSD' ? 'heart_rate_variability_rmssd' : 'heart_rate_variability'}) instead.`);
+  }
   if (!variant) {
     const accepted = unitVariantsFor(id).flatMap((x) => x.spellings);
     throw new Error(`unit "${u}" is not a known variant of "${canonicalUnit}" for ${id}. ` +
@@ -369,7 +378,7 @@ export function convertToCanonical(id, value, unit) {
 export const SOURCE_MERGE = {
   perSourceValuesInExport: false,
   disagreementDetection: 'not_available',
-  note: 'Each daily value in this export is the single figure Apple Health produces after merging every source on the device (for example an iPhone and a Watch counting the same steps). The export holds one value per metric per day, not one per source, so it cannot show whether two sources disagreed, and nothing here adjusts values to make sources agree.',
+  note: 'This copy of the export carries no per-source attribution: its daily points have no `src`/`by` and there is no health-sources.json beside it, so it cannot show which source a value came from or whether two sources disagreed. MetricBridge records per-source values in current app builds (each daily point then carries `src` and `by`); an export written by an older build, or a copy that dropped those keys, does not. Nothing here adjusts values to make sources agree.',
 };
 
 /** The sourceMerge surface for an export that DOES carry per-source attribution (schema minor 2,

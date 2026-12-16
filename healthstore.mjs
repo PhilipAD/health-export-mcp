@@ -330,7 +330,17 @@ export function loadSources() {
 export function hasSourceAttribution() {
   if (DEMO || !pairing().ok) return false;
   if (Number(cacheMeta()?.schemaMinor ?? 0) >= 2) return true;
-  return fileExists('health-sources.json');
+  if (fileExists('health-sources.json')) return true;
+  // A cache pushed over the LAN carries no `_meta` and no health-sources.json, but its points keep
+  // `src`/`by`. Telling an agent that per-source values do not exist while they sit in the file
+  // was wrong (M7), so the points themselves count as attribution.
+  const raw = readJSONCached(path.join(DATA_DIR, '.health-cache.json'), {});
+  if (!raw || typeof raw !== 'object') return false;
+  for (const [k, m] of Object.entries(raw)) {
+    if (k.startsWith('_') || !Array.isArray(m?.daily)) continue;
+    if (m.daily.some((p) => p && (typeof p.src === 'string' || (p.by && typeof p.by === 'object')))) return true;
+  }
+  return false;
 }
 
 /** Compact per-source summary for tool answers (schema minor 2). Null when there is no attribution,
@@ -531,18 +541,47 @@ function rollUp(points, granularity, cumulative, detail = false) {
   const buckets = new Map();
   for (const p of points) {
     const k = bucketKey(p.d, granularity);
-    if (!buckets.has(k)) buckets.set(k, { vs: [], rebuilt: 0 });
+    if (!buckets.has(k)) buckets.set(k, { vs: [], missing: 0, rebuilt: 0, won: {}, by: {} });
     const b = buckets.get(k);
-    b.vs.push(p.v);
     if (typeof p.r === 'string') b.rebuilt += 1;
+    // A day without a value (`v: null`, e.g. the watch was not worn) is not a zero: it is left out
+    // of the bucket's value and counted on its own, so 60, 62 and an unworn day average 61, not 40.7.
+    if (!isValue(p.v)) { b.missing += 1; continue; }
+    b.vs.push(p.v);
+    // Source attribution survives the roll-up: which source won how many of the bucket's days, and
+    // each source's own figure over the days it recorded (the same sum/mean rule as the bucket).
+    if (typeof p.src === 'string') b.won[p.src] = (b.won[p.src] ?? 0) + 1;
+    if (p.by && typeof p.by === 'object' && !Array.isArray(p.by)) {
+      for (const [label, v] of Object.entries(p.by)) {
+        if (!isValue(v)) continue;
+        (b.by[label] ??= []).push(v);
+      }
+    }
   }
-  return [...buckets.entries()].map(([k, { vs, rebuilt }]) => ({
-    date: k,
-    value: round(cumulative ? vs.reduce((a, b) => a + b, 0) : vs.reduce((a, b) => a + b, 0) / vs.length),
-    days: vs.length,
-    ...(rebuilt && { backfilled_days: rebuilt }),
-  }));
+  const combine = (vs) => (vs.length ? (cumulative ? vs.reduce((a, b) => a + b, 0) : vs.reduce((a, b) => a + b, 0) / vs.length) : null);
+  return [...buckets.entries()].map(([k, { vs, missing, rebuilt, won, by }]) => {
+    const winners = Object.keys(won);
+    const byLabels = Object.keys(by);
+    return {
+      date: k,
+      value: round(combine(vs)),
+      days: vs.length,
+      ...(missing && { missing_days: missing }),
+      ...(rebuilt && { backfilled_days: rebuilt }),
+      ...(winners.length === 1 && won[winners[0]] === vs.length && { src: winners[0] }),
+      ...(winners.length && !(winners.length === 1 && won[winners[0]] === vs.length) && { src_days: won }),
+      ...(byLabels.length && {
+        by: Object.fromEntries(byLabels.map((l) => [l, round(combine(by[l]))])),
+        by_days: Object.fromEntries(byLabels.map((l) => [l, by[l].length])),
+      }),
+    };
+  });
 }
+
+/** A recorded number. `v: null` marks a day the app knows about but has no value for. */
+const isValue = (v) => typeof v === 'number' && Number.isFinite(v);
+/** How many points carry no value. */
+const missingOf = (points) => points.reduce((n, p) => n + (isValue(p.v) ? 0 : 1), 0);
 
 // Coverage is the honest answer to "how much history is in this file?", and every data tool
 // returns it so an agent can see when its question is deeper than the data.
@@ -557,6 +596,8 @@ export function aggregationWasAdjusted(how, cumulative) {
 }
 
 function aggregate(values, how, cumulative) {
+  // Days without a value never count as 0 (M1): callers report how many were skipped.
+  values = values.filter(isValue);
   if (!values.length) return null;
   switch (how) {
     // Summing a NON-cumulative series is arithmetic on the wrong axis: 365 daily resting heart
@@ -576,7 +617,14 @@ function aggregate(values, how, cumulative) {
                     : values.reduce((a, b) => a + b, 0) / values.length);
   }
 }
-const round = (n) => (n == null ? null : Math.round(n * 1000) / 1000);
+// Three decimals for values of 1 and above (unchanged), three significant figures below 1. A fixed
+// three decimals turned vitamin B12 (2.4e-6 g), vitamin D, folate, selenium and blood alcohol
+// content into 0, a number that reads as a real measurement.
+const round = (n) => {
+  if (n == null || !Number.isFinite(n)) return n == null ? null : n;
+  if (n === 0 || Math.abs(n) >= 1) return Math.round(n * 1000) / 1000;
+  return Number(n.toPrecision(3));
+};
 
 // ---- query API used by the MCP tools ----
 
@@ -1510,6 +1558,11 @@ export async function getHealthMetrics({ metric, start, end, aggregation, granul
         aggregationAdjusted: `"${name}" is not a cumulative metric, so summing it would add values on the wrong axis (365 daily resting heart rates total ~22,000 bpm). The mean was returned instead.`,
       }),
       pointsInRange: points.length,
+      ...(missingOf(points) && {
+        valueDays: points.length - missingOf(points),
+        missingValueDays: missingOf(points),
+        missingValueNote: `${missingOf(points)} day(s) in range carry no value (v: null, for example the watch was not worn). They are left out of the aggregate and of every bucket, never counted as 0.`,
+      }),
       coverage: coverageOf(m),
     };
     const rc = recomputeOf(name, points, start || all[0]?.d, end || all[all.length - 1]?.d, start);
@@ -1593,10 +1646,12 @@ export async function getTrends({ metric, window = 7, excludeTravelDays } = {}) 
     const t = Date.parse(p.d);
     return Number.isFinite(t) && t >= from && t <= to;
   };
-  const recent = Number.isFinite(anchor)
-    ? daily.filter((p) => inSpan(p, recentFrom, anchor)).map((p) => p.v) : [];
-  const prior = Number.isFinite(anchor)
-    ? daily.filter((p) => inSpan(p, priorFrom, recentFrom - dayMs)).map((p) => p.v) : [];
+  // Days without a value (v: null) are skipped, never averaged or summed as 0, and counted apart.
+  const recentAll = Number.isFinite(anchor) ? daily.filter((p) => inSpan(p, recentFrom, anchor)) : [];
+  const priorAll = Number.isFinite(anchor) ? daily.filter((p) => inSpan(p, priorFrom, recentFrom - dayMs)) : [];
+  const recent = recentAll.map((p) => p.v).filter(isValue);
+  const prior = priorAll.map((p) => p.v).filter(isValue);
+  const missingValueDays = (recentAll.length - recent.length) + (priorAll.length - prior.length);
   // NORMALISE BY THE NUMBER OF POINTS ACTUALLY IN EACH SIDE. `slice(-window*2, -window)` clamps
   // silently, so a series shorter than 2*window gave a prior side with fewer points than recent —
   // and for a cumulative metric both sides are SUMMED, so ten identical 10,000-step days with
@@ -1647,6 +1702,10 @@ export async function getTrends({ metric, window = 7, excludeTravelDays } = {}) 
     // Point counts are part of the answer: without them a caller cannot tell a real change from an
     // artefact of one side being shorter.
     recentDays: recent.length, priorDays: prior.length,
+    ...(missingValueDays && {
+      missingValueDays,
+      missingValueNote: `${missingValueDays} day(s) in the compared windows carry no value (v: null, for example the watch was not worn); they were left out, never counted as 0.`,
+    }),
     change: (r != null && p != null && recent.length === prior.length) ? round(r - p) : null,
     changePercent: changePct,
     direction: changePct == null
@@ -1729,7 +1788,8 @@ export async function comparePeriods({ metric, periodA, periodB, anchor, exclude
   const a = await getHealthMetrics({ metric, start: periodA.start, end: periodA.end, ...exOpt });
   const b = await getHealthMetrics({ metric, start: periodB.start, end: periodB.end, ...exOpt });
   const av = a[metric]?.aggregate, bv = b[metric]?.aggregate;
-  const na = a[metric]?.pointsInRange ?? 0, nb = b[metric]?.pointsInRange ?? 0;
+  // Per-day rates divide by the days that carry a value: an unworn day (v: null) is not a 0 day.
+  const na = a[metric]?.valueDays ?? a[metric]?.pointsInRange ?? 0, nb = b[metric]?.valueDays ?? b[metric]?.pointsInRange ?? 0;
   // Span lengths ride along: comparing a 31-day month against a 28-day one is a legitimate thing to
   // ask for and an illegitimate thing to do silently, especially for a cumulative metric.
   const spanDays = (p) => Math.round((Date.parse(p.end) - Date.parse(p.start)) / 86400000) + 1;
@@ -1878,6 +1938,12 @@ export async function getStructuredExport({ metrics: names, start, end, granular
         d: p.date, v: p.value,
         ...(p.recomputed_at && { r: p.recomputed_at }),
         ...(p.backfilled_days && { backfilled_days: p.backfilled_days }),
+        ...(p.missing_days && { missing_days: p.missing_days }),
+        // Source attribution rides along as the cache has it (day) or rolled up (buckets).
+        ...(p.src && { src: p.src }),
+        ...(p.src_days && { src_days: p.src_days }),
+        ...(p.by && { by: p.by }),
+        ...(p.by_days && { by_days: p.by_days }),
       })),
       pointsInRange: points.length,
       coverage: coverageOf(m),
@@ -1920,6 +1986,31 @@ function stripDetail(w) {
   if (Array.isArray(rest.alsoRecordedBy)) rest.alsoRecordedBy = rest.alsoRecordedBy.map(({ garmin: _x, ...c }) => c);
   return rest;
 }
+/** YYYY-MM-DD of instant `ms` in IANA zone `tz` (undefined = this machine's zone), or null. */
+function dayInZone(ms, tz) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(ms));
+    const get = (t) => parts.find((x) => x.type === t)?.value;
+    return `${get('year')}-${get('month')}-${get('day')}`;
+  } catch { return null; }   // an unknown zone name throws RangeError
+}
+
+/** The calendar day a workout belongs to where it happened: the record's `timeZone` (HealthKit's
+ *  HKMetadataKeyTimeZone, written by the app), else the offset `start` carries (a `+01:00` start is
+ *  already local), else, for a UTC `Z` start with no zone, the time zone of the machine running
+ *  this server. */
+export function workoutLocalDay(w) {
+  const s = String(w?.start ?? '');
+  const ms = Date.parse(s);
+  if (!Number.isFinite(ms)) return s.slice(0, 10);
+  if (typeof w.timeZone === 'string' && w.timeZone) {
+    const d = dayInZone(ms, w.timeZone);
+    if (d) return d;
+  }
+  if (/[+-]\d{2}:?\d{2}$/.test(s)) return s.slice(0, 10);
+  return dayInZone(ms, undefined) ?? s.slice(0, 10);
+}
+
 export async function getWorkouts({ activityType, start, end, limit, cursor, detail } = {}) {
   assertUnlocked();
   start = assertDay(start, 'start');
@@ -1942,10 +2033,11 @@ export async function getWorkouts({ activityType, start, end, limit, cursor, det
       ? Number(w.activityType) === asNum
       : (String(w.name ?? '').toLowerCase() === q.toLowerCase() || String(w.activityType ?? '').toLowerCase() === q.toLowerCase()));
   }
-  // The workout's local calendar day is the first 10 chars of its ISO start (which carries the
-  // local UTC offset), the same day bucketing every other surface uses.
-  if (start) filtered = filtered.filter((w) => String(w.start ?? '').slice(0, 10) >= start);
-  if (end) filtered = filtered.filter((w) => String(w.start ?? '').slice(0, 10) <= end);
+  // The workout's LOCAL calendar day (M3). The app writes UTC `Z` instants, so the first 10
+  // characters put a 17:30 run in California on the next day. workoutLocalDay uses the record's own
+  // `timeZone`, then an explicit offset in `start`, then this machine's time zone.
+  if (start) filtered = filtered.filter((w) => workoutLocalDay(w) >= start);
+  if (end) filtered = filtered.filter((w) => workoutLocalDay(w) <= end);
 
   const sorted = [...filtered].sort((x, y) => {
     const tx = Date.parse(x.start) || 0, ty = Date.parse(y.start) || 0;
@@ -2087,7 +2179,8 @@ export async function correlateMetrics({ metricA, metricB, lag = 0, start, end }
   const pairs = [];
   for (const p of aPts) {
     const bd = ev.addDays(p.d, lagN);
-    if (bByDay.has(bd)) pairs.push([p.v, bByDay.get(bd)]);
+    // A day without a value on either side (v: null) is not a pair.
+    if (bByDay.has(bd) && isValue(p.v) && isValue(bByDay.get(bd))) pairs.push([p.v, bByDay.get(bd)]);
   }
   const n = pairs.length;
   const meanOf = (i) => (n ? round(pairs.reduce((s, pr) => s + pr[i], 0) / n) : null);
