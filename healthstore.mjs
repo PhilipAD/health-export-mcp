@@ -533,6 +533,12 @@ function rollUp(points, granularity, cumulative, detail = false) {
       ...(typeof p.r === 'string' && { recomputed_at: p.r }),
       ...(typeof p.src === 'string' && { src: p.src }),
       ...(p.by && typeof p.by === 'object' && !Array.isArray(p.by) && { by: p.by }),
+      // The day's lowest and highest single reading of a discrete metric (contract 11c), and the
+      // Watch-off flag on today's points (contract 11b): `stale` with `asOf`, the latest Watch sample.
+      ...(isValue(p.lo) && { lo: round(p.lo) }),
+      ...(isValue(p.hi) && { hi: round(p.hi) }),
+      ...(typeof p.stale === 'boolean' && { stale: p.stale }),
+      ...(typeof p.asOf === 'string' && { asOf: p.asOf }),
       // A day's categorical metadata from a live source (Garmin: HRV status, sleep score qualifiers,
       // sleep window, weigh-ins of the day). Day granularity only; rolled-up buckets drop it.
       ...(detail && p.x && typeof p.x === 'object' && !Array.isArray(p.x) && { meta: p.x }),
@@ -541,13 +547,15 @@ function rollUp(points, granularity, cumulative, detail = false) {
   const buckets = new Map();
   for (const p of points) {
     const k = bucketKey(p.d, granularity);
-    if (!buckets.has(k)) buckets.set(k, { vs: [], missing: 0, rebuilt: 0, won: {}, by: {} });
+    if (!buckets.has(k)) buckets.set(k, { vs: [], missing: 0, rebuilt: 0, won: {}, by: {}, lo: [], hi: [] });
     const b = buckets.get(k);
     if (typeof p.r === 'string') b.rebuilt += 1;
     // A day without a value (`v: null`, e.g. the watch was not worn) is not a zero: it is left out
     // of the bucket's value and counted on its own, so 60, 62 and an unworn day average 61, not 40.7.
     if (!isValue(p.v)) { b.missing += 1; continue; }
     b.vs.push(p.v);
+    if (isValue(p.lo)) b.lo.push(p.lo);
+    if (isValue(p.hi)) b.hi.push(p.hi);
     // Source attribution survives the roll-up: which source won how many of the bucket's days, and
     // each source's own figure over the days it recorded (the same sum/mean rule as the bucket).
     if (typeof p.src === 'string') b.won[p.src] = (b.won[p.src] ?? 0) + 1;
@@ -559,7 +567,7 @@ function rollUp(points, granularity, cumulative, detail = false) {
     }
   }
   const combine = (vs) => (vs.length ? (cumulative ? vs.reduce((a, b) => a + b, 0) : vs.reduce((a, b) => a + b, 0) / vs.length) : null);
-  return [...buckets.entries()].map(([k, { vs, missing, rebuilt, won, by }]) => {
+  return [...buckets.entries()].map(([k, { vs, missing, rebuilt, won, by, lo, hi }]) => {
     const winners = Object.keys(won);
     const byLabels = Object.keys(by);
     return {
@@ -568,6 +576,10 @@ function rollUp(points, granularity, cumulative, detail = false) {
       days: vs.length,
       ...(missing && { missing_days: missing }),
       ...(rebuilt && { backfilled_days: rebuilt }),
+      // The bucket's lowest and highest single reading, only when every day with a value carries
+      // its own (a day without one could hold a lower reading nobody exported).
+      ...(!cumulative && vs.length && lo.length === vs.length && { lo: round(Math.min(...lo)) }),
+      ...(!cumulative && vs.length && hi.length === vs.length && { hi: round(Math.max(...hi)) }),
       ...(winners.length === 1 && won[winners[0]] === vs.length && { src: winners[0] }),
       ...(winners.length && !(winners.length === 1 && won[winners[0]] === vs.length) && { src_days: won }),
       ...(byLabels.length && {
@@ -576,6 +588,28 @@ function rollUp(points, granularity, cumulative, detail = false) {
       }),
     };
   });
+}
+
+/** min / max of a discrete metric answered from the day's own lowest / highest reading (`lo` / `hi`,
+ *  contract 11c) instead of the lowest / highest daily MEAN: a 48 mg/dL hypo on a day averaging 112
+ *  is the number a "lowest glucose" question is about. Days without `lo` / `hi` (older exports,
+ *  stored before app 1.34) fall back to their daily value, and the answer says which it used. Returns
+ *  the fields to spread over the answer: {} when nothing changes. */
+function readingExtreme(points, how, cumulative) {
+  if (cumulative || (how !== 'min' && how !== 'max')) return {};
+  const key = how === 'min' ? 'lo' : 'hi';
+  const valued = points.filter((p) => isValue(p.v));
+  const withReading = valued.filter((p) => isValue(p[key])).length;
+  if (!withReading) return {};
+  const vals = valued.map((p) => (isValue(p[key]) ? p[key] : p.v));
+  const word = how === 'min' ? 'lowest' : 'highest';
+  return {
+    aggregate: round(how === 'min' ? Math.min(...vals) : Math.max(...vals)),
+    aggregateBasis: withReading === valued.length ? 'readings' : 'readings_and_daily_values',
+    aggregateNote: withReading === valued.length
+      ? `The ${word} single reading in range (each day's ${key}), not the ${word} daily average.`
+      : `The ${word} single reading where the day carries one (${withReading} of ${valued.length} days, ${key}); the other days only hold a daily value, so a more extreme reading on those days cannot be ruled out.`,
+  };
 }
 
 /** A recorded number. `v: null` marks a day the app knows about but has no value for. */
@@ -689,6 +723,9 @@ export async function status() {
     metricCount: names.length,
     workoutCount: Array.isArray(workouts) ? workouts.length : 0,
     lastDataDate: lastDate,
+    // Additive: the Apple Watch worn state (contract 11b), also inside `freshness`. Absent in demo
+    // mode; state null when the export does not record it.
+    ...(fresh.watch && { watch: fresh.watch }),
     // Additive: the compact staleness signal (get_freshness has the per-file breakdown), so an
     // agent's first call already tells it whether to trust today's numbers.
     freshness: fresh,
@@ -1096,6 +1133,52 @@ function localDay(ms) {
   return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
 }
 
+// ---- Apple Watch worn state (contract 11b) -----------------------------------------------------
+// The app infers whether the Watch is on the wrist from how recent its heart-rate samples are and
+// stamps `_meta.watch` {state, lastSeenAt, source} onto the cache (iCloud and, since 1.18.0 of this
+// server, the LAN receiver). Today's Watch-dependent points may carry `stale: true` and `asOf`. An
+// agent reading "today's energy is 310 kcal" at 3 pm has no way to tell it is incomplete without this.
+const WATCH_STATES = new Set(['worn', 'not_worn', 'unknown']);
+const hhmm = (ms) => { const t = new Date(ms); return `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`; };
+
+/** The worn-state block for get_mcp_status / get_freshness, or null in demo mode, while locked, or
+ *  when there is no readable cache. `metrics` is the loaded cache (for today's stale points). */
+export function watchBlock(metrics, now = Date.now()) {
+  if (DEMO || !pairing().ok) return null;
+  let meta;
+  try { meta = cacheMeta(); } catch { return null; }
+  const raw = readJSONCached(path.join(DATA_DIR, '.health-cache.json'), null);
+  if (!raw || typeof raw !== 'object') return null;
+  const today = localDay(now);
+  const staleToday = Object.entries(metrics || {})
+    .filter(([, m]) => { const last = m?.daily?.[m.daily.length - 1]; return last?.d === today && last.stale === true; })
+    .map(([name]) => name).sort();
+  const w = meta?.watch;
+  if (!w || typeof w !== 'object' || !WATCH_STATES.has(w.state)) {
+    return {
+      state: null,
+      note: 'This export does not say whether the Apple Watch is worn: it was written by an app build from before worn-state inference (or pushed by one over the local network). Treat today\'s Watch-based numbers as possibly incomplete.',
+      ...(staleToday.length && { staleToday }),
+    };
+  }
+  const seenMs = typeof w.lastSeenAt === 'string' ? Date.parse(w.lastSeenAt) : NaN;
+  const seen = Number.isFinite(seenMs) ? new Date(seenMs).toISOString() : null;
+  let note;
+  if (w.state === 'not_worn') {
+    const when = seen ? ` since ${hhmm(seenMs)}${localDay(seenMs) === today ? '' : ` on ${localDay(seenMs)}`}` : '';
+    note = `Apple Watch not worn${when}; today's heart rate, energy, exercise and stand are incomplete.`;
+  } else if (w.state === 'unknown') {
+    note = 'Whether the Apple Watch is worn could not be told (no recent heart rate from it, or no Watch paired).';
+  }
+  return {
+    state: w.state,
+    lastSeenAt: seen,
+    ...(typeof w.source === 'string' && { source: w.source }),
+    ...(note && { note }),
+    ...(staleToday.length && { staleToday }),
+  };
+}
+
 /** Machine-readable freshness of the exported files. `detail:false` drops the per-file breakdown
  *  (used for the compact block inside get_mcp_status) but keeps the stale-copy verdict. `now` and
  *  `_icloud` (a stand-in for the macOS iCloud probe) are injectable for tests only. */
@@ -1133,7 +1216,7 @@ export async function freshness({ maxAgeHours, detail = true, now = Date.now(), 
 
   // When the phone wrote the daily cache. `_meta.writtenAt` is the app's own stamp and survives a
   // slow iCloud sync; a cache without it (pre-1.2 app, LAN receiver) falls back to the file time.
-  let asOf = null, asOfSource = null, lastDataDate = null, cacheReadError;
+  let asOf = null, asOfSource = null, lastDataDate = null, cacheReadError, loaded = null;
   const cacheStat = statData('.health-cache.json');
   try {
     const written = cacheMeta()?.writtenAt;
@@ -1142,6 +1225,7 @@ export async function freshness({ maxAgeHours, detail = true, now = Date.now(), 
       asOfSource = 'cache_meta';
     }
     const metrics = await loadMetrics();
+    loaded = metrics;
     for (const m of Object.values(metrics)) {
       const d = m?.daily?.[m.daily.length - 1]?.d;
       if (typeof d === 'string' && (!lastDataDate || d > lastDataDate)) lastDataDate = d;
@@ -1218,6 +1302,10 @@ export async function freshness({ maxAgeHours, detail = true, now = Date.now(), 
     + (integrity.sessionsLastNight === 'absent'
       ? ' No sleep session in health-sessions.json ends today. If the user slept with a tracker last night, the phone may not have exported since, or this Mac\'s copy is behind; it can also simply mean no night was recorded.'
       : '');
+  // Worn state, as of the export. Its sentence joins the recommendation only on a fresh export:
+  // "today's numbers are incomplete" is about today, and a stale export already says it is old.
+  const watch = cacheReadError ? null : watchBlock(loaded, now);
+  const watchNote = !stale && watch?.state === 'not_worn' ? ` ${watch.note}` : '';
   return {
     state: staleCopy ? 'stale_copy' : stale ? 'stale' : 'fresh',
     stale,
@@ -1234,6 +1322,7 @@ export async function freshness({ maxAgeHours, detail = true, now = Date.now(), 
     ...(integrity.staleCopy.length && { stale_copy: integrity.staleCopy }),
     ...(integrity.manifestBehind && { manifest_behind: true }),
     ...(integrity.sessionsLastNight && { sessions_last_night: integrity.sessionsLastNight }),
+    ...(watch && { watch }),
     ...(detail && { files, stale_files: staleFiles, manifest: integrity.manifest }),
     ...(detail && integrity.icloud && { icloud: integrity.icloud }),
     recommendation: (staleCopy
@@ -1251,6 +1340,7 @@ export async function freshness({ maxAgeHours, detail = true, now = Date.now(), 
         + (midTrial
           ? ` MetricBridge's free trial ${trialEnds}; the one-time unlock inside the iOS app keeps exports running after that (app website: ${UNLOCK_URL}).`
           : ''))
+      + watchNote
       + advisories
       + readNote,
   };
@@ -1551,6 +1641,7 @@ export async function getHealthMetrics({ metric, start, end, aggregation, granul
       // The aggregate is always computed over the FULL filtered range, never over the rolled-up
       // points, so rolling up can never change the answer to "what was my total".
       aggregate: aggregate(points.map((p) => p.v), aggregation, m.cumulative),
+      ...readingExtreme(points, aggregation, m.cumulative),
       // Report what was ACTUALLY computed, not what was asked for.
       aggregation: aggregationWasAdjusted(aggregation, m.cumulative)
         ? 'avg' : (aggregation || (m.cumulative ? 'sum' : 'avg')),
@@ -1944,6 +2035,10 @@ export async function getStructuredExport({ metrics: names, start, end, granular
         ...(p.src_days && { src_days: p.src_days }),
         ...(p.by && { by: p.by }),
         ...(p.by_days && { by_days: p.by_days }),
+        ...(p.lo != null && { lo: p.lo }),
+        ...(p.hi != null && { hi: p.hi }),
+        ...(typeof p.stale === 'boolean' && { stale: p.stale }),
+        ...(p.asOf && { asOf: p.asOf }),
       })),
       pointsInRange: points.length,
       coverage: coverageOf(m),
