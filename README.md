@@ -167,15 +167,61 @@ Claude Code: `claude mcp add --transport http health-export https://health.examp
 
 What this mode does and does not do:
 
-- **Bearer token, always.** Every request needs `Authorization: Bearer <HEALTH_HTTP_TOKEN>`; there is no unauthenticated mode, even on loopback. It refuses to start without a token of 32+ characters.
+- **Bearer token, always.** In the default mode every request needs `Authorization: Bearer <HEALTH_HTTP_TOKEN>`. There is no unauthenticated mode, even on loopback, and it refuses to start without a token of 32+ characters. With `HEALTH_HTTP_OAUTH=1` the bearer is an OAuth access token, and `HEALTH_HTTP_TOKEN` when that is also set.
 - **Read-only by default.** `add_event` and `remove_event` are hidden and refused over HTTP unless `HEALTH_HTTP_ALLOW_WRITES=1`.
 - **Browsers refused.** A request with an `Origin` header gets 403 unless that origin is in `HEALTH_HTTP_ALLOWED_ORIGINS` (DNS-rebinding protection, as the spec requires). Server-to-server callers send no Origin.
 - **Binds 127.0.0.1** (`HEALTH_HTTP_HOST` / `HEALTH_HTTP_PORT` change it). It speaks plain HTTP; HTTPS is the tunnel's or proxy's job.
 - **Stateless.** One JSON-RPC message per POST, answered as `application/json`; no session id, no SSE stream (GET answers 405).
-- **Static token, not OAuth.** Clients that accept a header or token (the xAI API, Claude Code, scripts) work. Connector dialogs that only do OAuth sign-in (grok.com custom connectors, claude.ai connectors) are not supported by this mode.
+- **Static bearer by default.** Clients that accept a header or token (the xAI API, Claude Code, scripts) use `HEALTH_HTTP_TOKEN`. Connector dialogs that sign in with OAuth use the opt-in mode below.
 - `HEALTH_LISTEN=1` and Garmin sync work in this mode as they do on stdio.
 
 Anyone with the URL and the token can read your health data, so treat the token like a password, rotate it by restarting with a new one, and stop the tunnel when you do not need it. Prefer the webhook if you would rather not run a server at all: the iOS app pushes the data to your endpoint instead.
+
+### OAuth 2.1 (opt-in)
+
+Set `HEALTH_HTTP_OAUTH=1` to serve an OAuth 2.1 authorization server in front of the same `/mcp` handler. The default mode above stays a static bearer when the variable is unset. This is the path for a connector that discovers an authorization server, registers itself, and signs the user in (PKCE, no pasted token).
+
+```bash
+export HEALTH_HTTP_OAUTH=1
+export HEALTH_HTTP_BASE_URL="https://health.example.com"   # public origin, no path, no trailing slash
+export HEALTH_OAUTH_OWNER_LOGINS="you@example.com"        # Tailscale logins allowed to approve
+export HEALTH_HTTP_TOKEN="$(openssl rand -hex 32)"        # optional; also accepted as a static bearer
+npx -y health-export-mcp http                              # http://127.0.0.1:27185/mcp
+```
+
+Environment:
+
+| Variable | Role |
+|---|---|
+| `HEALTH_HTTP_OAUTH=1` | Turn the authorization server on. Any other value leaves HTTP in static-bearer mode. |
+| `HEALTH_HTTP_BASE_URL` | Public origin clients use, no path and no trailing slash. This is the issuer. Tokens are bound to the resource `{base}/mcp`. Include the port when the public URL has one (`https://host.ts.net:10000`). Unset, the issuer is `http://HOST:PORT`, which is right only when clients use that exact origin. |
+| `HEALTH_OAUTH_OWNER_LOGINS` | Comma-separated Tailscale logins (`Tailscale-User-Login`) allowed to approve. Comparison is case-insensitive. Empty: nobody can approve, and the process logs that. |
+| `HEALTH_HTTP_TOKEN` | Optional in this mode. When set it must be at least 32 characters and is accepted as a static bearer next to OAuth access tokens. A shorter value refuses startup. Unset: only OAuth access tokens are accepted. |
+| `HEALTH_OAUTH_STATE_FILE` | File for the client registry and refresh-token hashes. Mode `0600`. Default: `~/.config/health-export-mcp/oauth-state.json`. |
+| `HEALTH_OAUTH_SECRETS_DIR` | Directory for that file when `HEALTH_OAUTH_STATE_FILE` is unset. |
+| `HEALTH_HTTP_HOST`, `HEALTH_HTTP_PORT`, `HEALTH_HTTP_ALLOWED_ORIGINS`, `HEALTH_HTTP_ALLOW_WRITES` | Same as static-token mode. |
+
+The process checks the client bearer, then replaces `Authorization` with a random token that lives only in that process, and `httpmcp.mjs` checks that. The client token is dropped on the way in. `SIGTERM` and `SIGINT` flush the state file before exit.
+
+Approval uses the identity headers Tailscale injects. A request whose `Tailscale-User-Login` is an owner gets a one-tap consent screen. A public Funnel request (`Tailscale-Funnel-Request`) waits; the owner opens the approval link on a tailnet device and confirms a 4-digit code. The consent page tells the owner the app is unverified (dynamic registration) and shows where the browser will return.
+
+On `initialize`, `serverInfo` keeps `name: "health-export-ai"` and gains `title: "MetricBridge"`, `websiteUrl: "https://healthexport.dev"`, and `icons` pointing at `{base}/oauth/logo.png` (512×512, `logo-512.png`, the rendition of `assets/icon.png` the consent pages and discovery `logo_uri` use). Discovery and the logo send `Access-Control-Allow-Origin: *`. `/mcp` stays origin-gated.
+
+The authorization server, in `oauth.mjs`:
+
+- Authorization code with PKCE S256. Redirects include `iss` (RFC 9207).
+- Protected-resource and authorization-server metadata (RFC 9728, RFC 8414), including the `/mcp` suffix forms, and `/.well-known/openid-configuration`.
+- Dynamic client registration, `POST /oauth/register` (RFC 7591): `none`, `client_secret_basic`, or `client_secret_post`.
+- Resource binding (RFC 8707). The resource is `{base}/mcp`. A request that sends the bare base URL is canonicalized to that; anything else is `invalid_target`.
+- Revocation, `POST /oauth/revoke` (RFC 7009). The response is 200, including for an unknown token, and a token this client owns revokes the whole family.
+- Refresh tokens rotate. Reuse of a rotated refresh token, or replay of an authorization code, revokes the family (the refresh tokens and the live access tokens). A family cannot be refreshed after 90 days.
+- Per-IP limits on register, authorize, token, and revoke. The address is the first `X-Forwarded-For` hop, otherwise the socket address.
+- The only scope is `health:read`.
+- The state file holds clients and refresh-token hashes. Access tokens stay in memory. Do not commit the file. `secrets/` and `oauth-state.json` are gitignored for a checkout-local path.
+
+`GET /healthz` needs no credential. It reports uptime and OAuth counts (clients, live access tokens, refresh tokens) and no health data.
+
+`HEALTH_LISTEN=1` and Garmin sync work in this mode as they do on stdio.
 
 ---
 
@@ -228,7 +274,7 @@ The server ships 23 prompts over `prompts/list` / `prompts/get`: daily brief, we
 ```bash
 node server.mjs --doctor            # diagnostics: files, sizes, schema, freshness, pairing
 node server.mjs status --max-age 24 # exit 0 if data is fresh, 1 if stale or a stale iCloud copy (cron gate)
-node server.mjs http                # Streamable HTTP at /mcp instead of stdio (HEALTH_HTTP_TOKEN required)
+node server.mjs http                # Streamable HTTP at /mcp (static bearer, or OAuth 2.1 with HEALTH_HTTP_OAUTH=1)
 node server.mjs receive             # standalone LAN receiver (binds 127.0.0.1 by default)
 node server.mjs receive --print-systemd   # Linux: print a service that keeps the receiver running
 node server.mjs --help
@@ -406,7 +452,7 @@ Install `health-export-mcp`, export your Apple Health data with the [MetricBridg
 Not to us. The MCP server runs locally and reads only the export files or endpoints you configure, there's no developer server in the path. Where your iOS export is delivered (iCloud, your LAN, a webhook) is entirely your choice.
 
 **Which agents are supported?**
-Any MCP client, Claude Desktop, Cursor, opencode, OpenClaw, Hermes, VS Code, natively over stdio. Clients that take a URL and a token, such as a Grok bot on the xAI API, over Streamable HTTP (`node server.mjs http`). ChatGPT, Gemini, n8n, and Home Assistant consume the same data via webhook.
+Any MCP client, Claude Desktop, Cursor, opencode, OpenClaw, Hermes, VS Code, natively over stdio. Clients that take a URL, such as a Grok bot on the xAI API, over Streamable HTTP (`node server.mjs http`, a static bearer or `HEALTH_HTTP_OAUTH=1`). ChatGPT, Gemini, n8n, and Home Assistant consume the same data via webhook.
 
 **Do I need the iOS app?**
 For your own data, yes: the server reads the file the MetricBridge app writes and never talks to HealthKit itself. To evaluate first, `--demo` serves a watermarked synthetic dataset with no app and no iPhone.

@@ -104,7 +104,7 @@ export HEALTH_HTTP_TOKEN="$(openssl rand -hex 32)"
 npx -y health-export-mcp http      # http://127.0.0.1:27185/mcp, bearer token required, read-only
 ```
 
-Expose it over HTTPS with a tunnel or reverse proxy, then pass `{"type": "mcp", "server_url": "https://<your-host>/mcp", "server_label": "health", "authorization": "<token>"}` in the Responses API `tools` array. Static token only: OAuth-only connector dialogs (grok.com custom connectors, claude.ai connectors) are not supported. Full notes: README, "Remote MCP".
+Expose it over HTTPS with a tunnel or reverse proxy, then pass `{"type": "mcp", "server_url": "https://<your-host>/mcp", "server_label": "health", "authorization": "<token>"}` in the Responses API `tools` array. Connector dialogs that sign in with OAuth need `HEALTH_HTTP_OAUTH=1` (PKCE, discovery, dynamic client registration). Full notes: README, "Remote MCP".
 
 ## Non-MCP clients, ChatGPT · Gemini · Grok app · n8n · Home Assistant
 

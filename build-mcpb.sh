@@ -16,7 +16,9 @@ rm -f "$OUT"
 # garmin.mjs (Garmin Connect through the Personal API) is a hard import of server.mjs and
 # healthstore.mjs since 1.13.
 # httpmcp.mjs (Streamable HTTP transport, `server.mjs http`) is imported by server.mjs since 1.16.
-zip -j "$OUT" manifest.json server.mjs healthstore.mjs receiver.mjs events.mjs prompts.mjs demo.mjs envelope.mjs normalize.mjs metric-catalog.mjs garmin.mjs httpmcp.mjs >/dev/null
+# httpoauth.mjs and oauth.mjs are the opt-in OAuth 2.1 front door (HEALTH_HTTP_OAUTH=1).
+# logo-512.png sits beside oauth.mjs; the module reads it when that mode starts.
+zip -j "$OUT" manifest.json server.mjs healthstore.mjs receiver.mjs events.mjs prompts.mjs demo.mjs envelope.mjs normalize.mjs metric-catalog.mjs garmin.mjs httpmcp.mjs httpoauth.mjs oauth.mjs logo-512.png >/dev/null
 echo "built $OUT ($(du -h "$OUT" | cut -f1)) — contents:"
 unzip -l "$OUT" | awk 'NR>3 && $4 {print "  " $4}' | grep -v '^\s*$' | head
 echo "install: drag $OUT into Claude Desktop → Settings → Extensions"
