@@ -11,7 +11,9 @@
 //   Both also accept ONE typed document, `strength.log` (the app's opt-in "Strength log" switch for
 //   this destination): it is validated and written whole to <HEALTH_DATA_DIR>/health-strength.json,
 //   the file `get_strength_log` reads. And `workouts`, merged by id into
-//   <HEALTH_DATA_DIR>/.health-workouts-cache.json (what `get_workouts` reads). Any other `type` is
+//   <HEALTH_DATA_DIR>/.health-workouts-cache.json (what `get_workouts` reads). The context documents
+//   (events, timezone.changes, sleep.sessions, scores.daily, profile, cycles, tags, check-ins,
+//   readings, intraday) become the same files the app writes to iCloud. Any other `type` is
 //   still treated as the daily summary (an
 //   unknown key is not a metric and is skipped), so a newer app never breaks an older receiver and
 //   the other way round.
@@ -95,8 +97,20 @@ function sanitizeBy(by) {
   return out;
 }
 
+// An ISO 8601 instant with a zone: Z or an offset, seconds optional fraction. Used for the fields
+// the app added after `r` (`asOf`, `_meta.writtenAt`, `_meta.watch.lastSeenAt`), whose writers are
+// not all pinned to the `...Z` form.
+const ISO_INSTANT_TZ = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:?\d{2})$/;
+const isoTz = (v) => (typeof v === 'string' && v.length <= 40 && ISO_INSTANT_TZ.test(v) && Number.isFinite(Date.parse(v)) ? v : null);
+
 // Validate/sanitise a pushed summary so a malicious LAN client can't poison the agent's context.
-function sanitize(incoming) {
+//
+// Per daily point, everything the app writes to the iCloud cache is kept (docs/SCHEMA-CONTRACTS.md
+// sections 9, 11, 11b, 11c), each checked on its own: `v` (a finite number, or null for a day the app
+// knows about with no value, e.g. the Watch was not worn: null is never turned into 0), `r`, `src`,
+// `by`, `lo` / `hi` (the day's lowest and highest reading, finite numbers), `stale` (boolean) and
+// `asOf` (ISO instant of the latest Watch sample behind a stale day). Anything else is dropped.
+export function sanitize(incoming) {
   const out = {};
   if (!incoming || typeof incoming !== 'object') return out;
   let metrics = 0;
@@ -107,8 +121,13 @@ function sanitize(incoming) {
     const daily = [];
     for (const p of m.daily.slice(0, MAX_DAYS)) {
       if (!p || typeof p.d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(p.d)) continue;
-      const v = Number(p.v);
-      if (!Number.isFinite(v)) continue;
+      // `Number(null)` is 0: a no-data day must stay null, never become a reading of zero.
+      let v;
+      if (p.v === null) v = null;
+      else {
+        v = typeof p.v === 'number' || typeof p.v === 'string' ? Number(p.v) : NaN;
+        if (!Number.isFinite(v)) continue;
+      }
       // `r`: the app rebuilt this past day after late-arriving samples (cache schema minor 1).
       // Kept only when it is a plain ISO 8601 instant, so a pushed payload cannot smuggle anything
       // else through to what the MCP server reads.
@@ -119,6 +138,11 @@ function sanitize(incoming) {
       if (src !== null) point.src = src;
       const by = sanitizeBy(p.by);
       if (by !== null) point.by = by;
+      if (typeof p.lo === 'number' && Number.isFinite(p.lo)) point.lo = p.lo;
+      if (typeof p.hi === 'number' && Number.isFinite(p.hi)) point.hi = p.hi;
+      if (typeof p.stale === 'boolean') point.stale = p.stale;
+      const asOf = isoTz(p.asOf);
+      if (asOf) point.asOf = asOf;
       daily.push(point);
     }
     if (!daily.length) continue;
@@ -126,6 +150,38 @@ function sanitize(incoming) {
     metrics++;
   }
   return out;
+}
+
+// The cache's `_meta`, rebuilt from an allowlist (docs/SCHEMA-CONTRACTS.md sections 9, 11b, 12):
+// `schema` / `schemaMinor` (integers), `app` (a short label), `writtenAt` (ISO instant), `watch`
+// ({state: worn | not_worn | unknown, lastSeenAt?, source?}) and `license` (exactly
+// {state:"trial", daysRemaining:int>=0} or {state:"unlocked"}). Null when the push has none.
+const WATCH_STATES = new Set(['worn', 'not_worn', 'unknown']);
+export function sanitizeMeta(incoming) {
+  const m = incoming && typeof incoming === 'object' ? incoming._meta : null;
+  if (!m || typeof m !== 'object' || Array.isArray(m)) return null;
+  const out = {};
+  if (Number.isInteger(m.schema) && m.schema >= 0 && m.schema < 1000) out.schema = m.schema;
+  if (Number.isInteger(m.schemaMinor) && m.schemaMinor >= 0 && m.schemaMinor < 1000) out.schemaMinor = m.schemaMinor;
+  if (typeof m.app === 'string' && m.app.length > 0) out.app = m.app.slice(0, 40);
+  const writtenAt = isoTz(m.writtenAt);
+  if (writtenAt) out.writtenAt = writtenAt;
+  const w = m.watch;
+  if (w && typeof w === 'object' && !Array.isArray(w) && WATCH_STATES.has(w.state)) {
+    const watch = { state: w.state };
+    const seen = isoTz(w.lastSeenAt);
+    if (seen) watch.lastSeenAt = seen;
+    if (typeof w.source === 'string' && /^[A-Za-z0-9_.\- ]{1,40}$/.test(w.source)) watch.source = w.source;
+    out.watch = watch;
+  }
+  const l = m.license;
+  if (l && typeof l === 'object' && !Array.isArray(l)) {
+    if (l.state === 'unlocked') out.license = { state: 'unlocked' };
+    else if (l.state === 'trial' && Number.isInteger(l.daysRemaining) && l.daysRemaining >= 0 && l.daysRemaining < 10000) {
+      out.license = { state: 'trial', daysRemaining: l.daysRemaining };
+    }
+  }
+  return Object.keys(out).length ? out : null;
 }
 
 // Validate the `_authoritative` window the app sends alongside a push (AppModel LAN branch).
@@ -151,6 +207,17 @@ function sanitizeAuthoritative(incoming) {
 export function mergeCache(existing, incoming) {
   const merged = { ...(existing || {}) };
   const cleaned = sanitize(incoming);
+  // `_meta` (worn state, licence marker, schema minor, write time): the newest push wins as a whole,
+  // so a licence or worn state the app stopped sending is not kept from an older push. A push
+  // without `_meta` (an older app, a purge) leaves the stored one alone, and so does one written
+  // before the stored one (a delayed retry). `recompute` is never taken from a push: when the
+  // directory is the app's own folder, its file's `recompute` block stays as the app wrote it.
+  const meta = sanitizeMeta(incoming);
+  if (meta) {
+    const prev = merged._meta && typeof merged._meta === 'object' && !Array.isArray(merged._meta) ? merged._meta : null;
+    const older = prev && typeof prev.writtenAt === 'string' && meta.writtenAt && Date.parse(meta.writtenAt) < Date.parse(prev.writtenAt);
+    if (!older) merged._meta = { ...meta, ...(prev?.recompute && typeof prev.recompute === 'object' && { recompute: prev.recompute }) };
+  }
   const auth = sanitizeAuthoritative(incoming);
   const inRange = (d) => !!auth && d >= auth.start && d <= auth.end;
 
@@ -185,6 +252,10 @@ export function mergeCache(existing, incoming) {
       if (keep) mergedPoint.r = prev.r;
       if (same && !('src' in mergedPoint) && typeof prev.src === 'string') mergedPoint.src = prev.src;
       if (same && !('by' in mergedPoint) && prev.by && typeof prev.by === 'object' && !Array.isArray(prev.by)) mergedPoint.by = prev.by;
+      // `lo` / `hi` travel with `v` like `src` / `by` (contract 11c). `stale` / `asOf` describe only
+      // the push that carried them (today, Watch off): a later push without them means caught up.
+      if (same && !('lo' in mergedPoint) && typeof prev.lo === 'number') mergedPoint.lo = prev.lo;
+      if (same && !('hi' in mergedPoint) && typeof prev.hi === 'number') mergedPoint.hi = prev.hi;
       byDay.set(p.d, mergedPoint);
     }
     merged[name] = { unit: m.unit || merged[name]?.unit || '', cumulative: !!m.cumulative,
@@ -194,6 +265,10 @@ export function mergeCache(existing, incoming) {
           if (typeof p.r === 'string') out.r = p.r;
           if (typeof p.src === 'string') out.src = p.src;
           if (p.by && typeof p.by === 'object' && !Array.isArray(p.by)) out.by = p.by;
+          if (typeof p.lo === 'number') out.lo = p.lo;
+          if (typeof p.hi === 'number') out.hi = p.hi;
+          if (typeof p.stale === 'boolean') out.stale = p.stale;
+          if (typeof p.asOf === 'string') out.asOf = p.asOf;
           return out;
         }) };
   }
@@ -285,7 +360,8 @@ export function sanitizeStrengthLog(doc, now = new Date()) {
 // the body comes from a LAN client and ends up in an agent's context.
 export const WORKOUTS_TYPE = 'workouts';
 export const WORKOUTS_FILE = '.health-workouts-cache.json';
-const MAX_WORKOUTS_PUSH = 20000, MAX_WORKOUTS_FILE = 100000, MAX_WORKOUT_FIELDS = 60, MAX_ALSO_RECORDED = 10;
+const MAX_WORKOUTS_PUSH = 20000, MAX_WORKOUTS_FILE = 100000, MAX_WORKOUT_FIELDS = 100, MAX_ALSO_RECORDED = 10;
+const MAX_INTERVALS = 1000, MAX_DISTANCE_KINDS = 20;
 const W_FIELD = /^[A-Za-z][A-Za-z0-9_]{0,40}$/;
 
 function cleanWorkout(w, nested) {
@@ -299,6 +375,20 @@ function cleanWorkout(w, nested) {
     // The same session recorded by another source (a Watch run Strava re-wrote): one level only.
     else if (!nested && k === 'alsoRecordedBy' && Array.isArray(v)) {
       out[k] = v.slice(0, MAX_ALSO_RECORDED).filter((x) => x && typeof x === 'object' && !Array.isArray(x)).map((x) => cleanWorkout(x, true));
+    }
+    // Laps, segments, pauses and multisport legs (contract section 6): an array of flat records,
+    // each rebuilt by cleanContext (allowlisted keys, capped strings, finite numbers).
+    else if (k === 'intervals' && Array.isArray(v)) {
+      out[k] = v.slice(0, MAX_INTERVALS).filter((x) => x && typeof x === 'object' && !Array.isArray(x))
+        .map((x) => cleanContext(x, MAX_CTX_DEPTH - 2)).filter((x) => x && Object.keys(x).length);
+    }
+    // Metres per kind of a multisport workout: a flat map of finite numbers.
+    else if (k === 'distancesByType' && v && typeof v === 'object' && !Array.isArray(v)) {
+      const m = {};
+      for (const [kind, n] of Object.entries(v).slice(0, MAX_DISTANCE_KINDS)) {
+        if (CTX_KEY.test(kind) && typeof n === 'number' && Number.isFinite(n)) m[kind] = n;
+      }
+      out[k] = m;
     } else continue;
     n++;
   }
@@ -439,9 +529,103 @@ export function scoresFile(existing, doc) {
            coverage: { fromDay: days[0]?.d ?? cov.fromDay, toDay: days.at(-1)?.d ?? cov.toDay }, days };
 }
 
+// ---- whole-file documents the iCloud export already writes (the app's LAN leg, next app release) --
+//
+// Same envelope as every typed document: {type, schema:1, id, app, sentAt, data:{metrics:[], <key>}},
+// where data.<key> is the file's own payload (docs/SCHEMA-CONTRACTS.md sections 2, 4, 7 and 13.3, 13.4,
+// 15, 16). Each is a whole-file replace, written back in the exact shape the app writes to iCloud, so
+// the readers behind get_profile, get_cycle_context, list_tags, get_check_ins, the blood pressure
+// readings of get_health_metrics and get_intraday work unchanged on a LAN-only machine.
+// data.<key> === null means the person switched that export off in the app: the file is removed,
+// as the app removes it from iCloud.
+//   profile    data.profile  {fields}                     -> health-profile.json   {schema, writtenAt, fields}
+//   cycles     data.cycles   {cycleStarts}                -> health-cycles.json    {schema, writtenAt, cycleStarts}
+//   tags       data.tags     {days, supplements}          -> health-tags.json      {schema, writtenAt, days, supplements}
+//   check-ins  data.checkIns {scale, checkIns}            -> health-check-ins.json {schema, scale, generatedAt, checkIns}
+//   readings   data.readings {bloodPressure}              -> health-readings.json  {schema, writtenAt, bloodPressure}
+//   intraday   data.intraday {data:{metrics}} or {metrics} -> health-intraday.json {data:{metrics}} (the HAE envelope)
+const MAX_TAG_DAYS = 5000, MAX_TAGS_PER_DAY = 100, MAX_TAG_NAME = 80, MAX_INTRADAY_METRICS = 400, MAX_INTRADAY_POINTS = 5000;
+const tagName = (v) => (typeof v === 'string' && v.trim().length > 0 ? v.slice(0, MAX_TAG_NAME) : undefined);
+const tagList = (a, max) => (Array.isArray(a) ? [...new Set(a.slice(0, max).map(tagName).filter(Boolean))] : []);
+
+export const PROFILE_TYPE = 'profile', CYCLES_TYPE = 'cycles', TAGS_TYPE = 'tags', CHECK_INS_TYPE = 'check-ins',
+  READINGS_TYPE = 'readings', INTRADAY_TYPE = 'intraday';
+export const WHOLE_FILE_DOCS = {
+  [PROFILE_TYPE]: {
+    file: 'health-profile.json', key: 'profile',
+    build(p) {
+      if (!p.fields || typeof p.fields !== 'object' || Array.isArray(p.fields)) return null;
+      return { schema: 1, writtenAt: isoNow(), fields: cleanContext(p.fields, 1) };
+    },
+    count: (o) => Object.keys(o.fields).length,
+  },
+  [CYCLES_TYPE]: {
+    file: 'health-cycles.json', key: 'cycles',
+    build(p) {
+      if (!Array.isArray(p.cycleStarts)) return null;
+      const cycleStarts = [...new Set(p.cycleStarts.slice(0, MAX_CTX_ITEMS).filter((d) => typeof d === 'string' && DAY_RE.test(d)))].sort();
+      return { schema: 1, writtenAt: isoNow(), cycleStarts };
+    },
+    count: (o) => o.cycleStarts.length,
+  },
+  [TAGS_TYPE]: {
+    file: 'health-tags.json', key: 'tags',
+    // `days` is keyed by date, which cleanContext's key rule would drop: rebuilt here instead.
+    build(p) {
+      if (!p.days || typeof p.days !== 'object' || Array.isArray(p.days)) return null;
+      const days = {};
+      for (const d of Object.keys(p.days).filter((d) => DAY_RE.test(d)).sort().slice(-MAX_TAG_DAYS)) {
+        const names = tagList(p.days[d], MAX_TAGS_PER_DAY).sort();
+        if (names.length) days[d] = names;
+      }
+      return { schema: 1, writtenAt: isoNow(), days, supplements: tagList(p.supplements, 1000).sort() };
+    },
+    count: (o) => Object.keys(o.days).length,
+  },
+  [CHECK_INS_TYPE]: {
+    file: 'health-check-ins.json', key: 'checkIns',
+    build(p) {
+      if (!Array.isArray(p.checkIns)) return null;
+      const checkIns = cleanContext(p.checkIns, 1).filter((c) => c && typeof c === 'object' && DAY_RE.test(c.date ?? ''))
+        .sort((a, b) => a.date.localeCompare(b.date));
+      return { schema: 1, ...(str(p.scale, 200) && { scale: str(p.scale, 200) }), generatedAt: isoNow(), checkIns };
+    },
+    count: (o) => o.checkIns.length,
+  },
+  [READINGS_TYPE]: {
+    file: 'health-readings.json', key: 'readings',
+    build(p) {
+      if (!Array.isArray(p.bloodPressure)) return null;
+      const bloodPressure = cleanContext(p.bloodPressure, 1).filter((r) => r && typeof r === 'object' && typeof r.t === 'string');
+      return { schema: 1, writtenAt: isoNow(), bloodPressure };
+    },
+    count: (o) => o.bloodPressure.length,
+  },
+  [INTRADAY_TYPE]: {
+    file: 'health-intraday.json', key: 'intraday',
+    // The HAE envelope: {data:{metrics:[{name, units, data:[{date, qty, Min?, Max?, ...}]}]}}. Each row
+    // is cleaned from depth 0, since a point sits five levels below the document.
+    build(p) {
+      const rows = Array.isArray(p.data?.metrics) ? p.data.metrics : Array.isArray(p.metrics) ? p.metrics : null;
+      if (!rows) return null;
+      const metrics = rows.slice(0, MAX_INTRADAY_METRICS).filter((m) => m && typeof m === 'object' && typeof m.name === 'string')
+        .map((m) => {
+          const row = cleanContext({ ...m, data: undefined }, 0);
+          row.data = (Array.isArray(m.data) ? m.data.slice(-MAX_INTRADAY_POINTS) : [])
+            .map((x) => cleanContext(x, 1)).filter((x) => x && typeof x === 'object' && typeof x.date === 'string');
+          return row;
+        });
+      return { data: { metrics } };
+    },
+    count: (o) => o.data.metrics.length,
+  },
+};
+
 /// Write one context document. Returns the count stored, or throws a 400 for a body of the right type
 /// but the wrong shape.
 function writeContext(dir, doc, passphrase = configuredPassphrase(), sealFresh = false) {
+  const whole = WHOLE_FILE_DOCS[doc.type];
+  if (whole) return writeWholeFile(dir, doc, whole, passphrase, sealFresh);
   const file = path.join(dir, doc.type === EVENTS_TYPE ? EVENTS_FILE : doc.type === TIMEZONES_TYPE ? DAYS_FILE
     : doc.type === SCORES_TYPE ? SCORES_FILE : SESSIONS_FILE);
   fs.mkdirSync(dir, { recursive: true });
@@ -456,7 +640,37 @@ function writeContext(dir, doc, passphrase = configuredPassphrase(), sealFresh =
   log(`${doc.type} -> ${n} in ${file}`);
   return n;
 }
-const CONTEXT_TYPES = new Set([EVENTS_TYPE, TIMEZONES_TYPE, SESSIONS_TYPE, SCORES_TYPE]);
+
+/// Build the file a whole-file document describes, or null for the wrong shape. `undefined` payload
+/// (no data.<key> at all) is a wrong shape; an explicit null is a removal (see above).
+export function wholeFileOut(doc) {
+  const spec = WHOLE_FILE_DOCS[doc?.type];
+  if (!spec || !doc.data || typeof doc.data !== 'object') return null;
+  const p = doc.data[spec.key];
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
+  return spec.build(p);
+}
+
+function writeWholeFile(dir, doc, spec, passphrase, sealFresh) {
+  const file = path.join(dir, spec.file);
+  if (doc.data && typeof doc.data === 'object' && doc.data[spec.key] === null) {
+    try { fs.unlinkSync(file); log(`${doc.type}: switched off in the app, removed ${file}`); }
+    catch (e) { if (e.code !== 'ENOENT') throw e; }
+    return 0;
+  }
+  const out = wholeFileOut(doc);
+  if (!out) { const e = new Error(`${doc.type}: unexpected body (expected data.${spec.key})`); e.status = 400; throw e; }
+  fs.mkdirSync(dir, { recursive: true });
+  // Same at-rest rule as every other file: an existing envelope keeps its salt.
+  const base = readMergeBase(file, null, passphrase);
+  const text = sealOutput(base.sealedLike, JSON.stringify(out, null, 2), passphrase, sealFresh);
+  if (Buffer.byteLength(text) > MAX_CACHE_FILE) throw new Error(`${doc.type} would exceed the size ceiling`);
+  atomicWrite(file, text);
+  const n = spec.count(out);
+  log(`${doc.type} -> ${n} in ${file}`);
+  return n;
+}
+const CONTEXT_TYPES = new Set([EVENTS_TYPE, TIMEZONES_TYPE, SESSIONS_TYPE, SCORES_TYPE, ...Object.keys(WHOLE_FILE_DOCS)]);
 
 function writeStrength(dir, doc, passphrase = configuredPassphrase(), sealFresh = false) {
   const file = path.join(dir, STRENGTH_FILE);
@@ -504,8 +718,10 @@ function writeCache(dir, json, passphrase = configuredPassphrase(), sealFresh = 
     throw new Error('cache would exceed the size ceiling; refusing to grow it further');
   }
   atomicWrite(file, out);
-  log(`merged ${Object.keys(sanitize(json)).length} -> ${Object.keys(merged).length} metrics in ${file}`);
-  return Object.keys(merged).length;
+  // `_meta` is not a metric: it is never counted as one.
+  const count = Object.keys(merged).filter((k) => !k.startsWith('_')).length;
+  log(`merged ${Object.keys(sanitize(json)).length} -> ${count} metrics in ${file}`);
+  return count;
 }
 
 // ---- what to tell the person at the terminal ----------------------------------------------------

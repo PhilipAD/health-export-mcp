@@ -149,6 +149,10 @@ distanceMeters,distanceSource`. New OPTIONAL keys per workout:
   loses (their open issue #54)
 - `hasRoute`: true when a workout route exists (GPX exported separately on demand as
   `workout-<id>.gpx`)
+- `minHeartRate`; `distancesByType` (metres per kind, multisport only). Activity legs inside
+  `intervals` carry their own energy, heart rate, distance and swim fields. The LAN receiver keeps
+  `intervals` (up to 1000 records, each rebuilt from allowlisted keys) and `distancesByType` (finite
+  numbers only) since server 1.18.0; before that it dropped both.
 
 Readers ignore unknown keys; old files simply lack them. No `_meta` is added (shape compatibility
 with every existing consumer).
@@ -653,3 +657,61 @@ the file payload without `schema`, `app` and `writtenAt` under `data.scores`, wi
 from this file (points per day, an aggregate over the days with a number, and the full records for
 the latest 31 days), `list_metrics` lists both while the file exists, and `get_mcp_status` reports
 `contextFiles.scores`. Absent file: `available: false` naming the switch.
+
+## 11b / 11c. `_meta.watch`, daily `lo` / `hi`, `stale` / `asOf` and `v: null` (app 1.34, server 1.18.0, additive)
+
+Written by the app into `.health-cache.json` (iCloud, a folder) and, from the app release after
+1.35, in the LAN push. The server reads them from either; the LAN receiver keeps them (before 1.18.0
+it dropped `_meta` and these point keys, and turned `v: null` into 0).
+
+```json
+"_meta": { "schema": 1, "schemaMinor": 4, "app": "1.35", "writtenAt": "2026-12-17T10:00:00Z",
+           "watch": { "state": "not_worn", "lastSeenAt": "2026-12-17T08:00:00Z", "source": "heart_rate" },
+           "license": { "state": "trial", "daysRemaining": 3 } }
+"heart_rate": { "daily": [ { "d": "2026-12-16", "v": null },
+                           { "d": "2026-12-17", "v": 66, "lo": 55, "hi": 91, "stale": true, "asOf": "2026-12-17T08:00:00Z" } ] }
+```
+
+- `watch.state` is `worn`, `not_worn` or `unknown` (inferred from how recent the Watch's heart-rate
+  samples are); `lastSeenAt` and `source` are omitted when unknown.
+- `v: null` is a day with no data (the Watch was not worn), never 0. `lo` / `hi` are the day's lowest
+  and highest single reading of a discrete metric, from the same source as `v`. `stale: true` with
+  `asOf` marks today's Watch-dependent points the Watch could not complete.
+- Receiver: every point key is validated (`lo` / `hi` finite numbers, `stale` boolean, `asOf` an ISO
+  instant); `lo` / `hi` stay with an unchanged `v` across later pushes like `src` / `by`, `stale` /
+  `asOf` only describe the push that carried them. `_meta` is rebuilt from an allowlist (`schema`,
+  `schemaMinor`, `app`, `writtenAt`, `watch`, `license` in its two shapes) and the newest push wins
+  as a whole (a push written before the stored one, or with no `_meta`, leaves it alone).
+- Server: `get_mcp_status` and `get_freshness` return `watch` {state, lastSeenAt, source, note,
+  staleToday}; on a fresh export with the Watch not worn the recommendation adds "Apple Watch not
+  worn since HH:MM; today's heart rate, energy, exercise and stand are incomplete." An export
+  without `_meta.watch` gives `state: null` with a note. `get_health_metrics` and
+  `get_structured_export` pass `lo`, `hi`, `stale`, `asOf` through per day; rolled-up buckets carry
+  `lo` / `hi` only when every day with a value has them; `aggregation: min` / `max` of a discrete
+  metric answer from `lo` / `hi` (`aggregateBasis: readings`, or `readings_and_daily_values` when
+  some days lack them). Null days are counted apart (`missingValueDays`), never as 0.
+
+## 19. LAN whole-file documents (server 1.18.0, additive)
+
+The files below were written only to iCloud and a folder, so a machine fed by the LAN receiver had
+no profile, cycles, tags, check-ins, blood pressure readings or intraday window. The receiver now
+takes each as a typed document with the usual envelope, `{type, schema: 1, id, app, sentAt,
+data: {metrics: [], <key>: <payload>}}`, and writes the file whole, in the shape the app writes to
+iCloud (`writtenAt` / `generatedAt` is the receiver's write time):
+
+| `type` | `data.<key>` payload | File written |
+|---|---|---|
+| `profile` | `profile`: `{fields}` (section 2) | `health-profile.json` `{schema, writtenAt, fields}` |
+| `cycles` | `cycles`: `{cycleStarts}` (section 4) | `health-cycles.json` `{schema, writtenAt, cycleStarts}` (valid days, sorted, unique) |
+| `tags` | `tags`: `{days, supplements}` (section 15) | `health-tags.json` `{schema, writtenAt, days, supplements}` |
+| `check-ins` | `checkIns`: `{scale, checkIns}` (section 16) | `health-check-ins.json` `{schema, scale, generatedAt, checkIns}` |
+| `readings` | `readings`: `{bloodPressure}` (section 10.4) | `health-readings.json` `{schema, writtenAt, bloodPressure}` |
+| `intraday` | `intraday`: `{data: {metrics}}` or `{metrics}` (section 10.3) | `health-intraday.json` `{data: {metrics}}` |
+
+- Every value is rebuilt from allowlisted keys with capped strings and arrays, as for the other
+  context documents. The reply is `200 {"ok": true, "type": ..., "count": N}`, or `400` when the
+  payload is missing or has the wrong shape (the file is left alone).
+- `data.<key>: null` means the export was switched off in the app: the receiver removes the file,
+  as the app removes it from iCloud.
+- An older receiver merges these as a summary with no metrics and answers 200, so the app cannot
+  tell; an unknown `type` is still ignored by this one.
