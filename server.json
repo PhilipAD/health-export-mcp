@@ -43,7 +43,7 @@
       "registryType": "mcpb",
       "identifier": "https://github.com/PhilipAD/health-export-mcp/releases/download/v1.18.0/health-export.mcpb",
       "version": "1.18.0",
-      "fileSha256": "0382676913dc8d7b7ad3f0ca6c41bedf9913d87a1509f220c438dc7e11f87925",
+      "fileSha256": "3661e8c17eec9975541f1f2c70115cfc70f514c59799fb9b5d4d2827e113be1f",
       "transport": {
         "type": "stdio"
       },

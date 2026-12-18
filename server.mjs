@@ -480,7 +480,8 @@ Usage:
                                       else 1 (cron gate)
   node server.mjs http                serve MCP over Streamable HTTP at /mcp instead of stdio, for clients
                                       that take a URL (the xAI API's remote MCP tool for Grok, Claude Code
-                                      --transport http). Bearer token required; binds 127.0.0.1; put HTTPS
+                                      --transport http). Static bearer by default; HEALTH_HTTP_OAUTH=1 adds
+                                      an OAuth 2.1 authorization server. Binds 127.0.0.1; put HTTPS
                                       (a tunnel or reverse proxy) in front before exposing it
   node server.mjs receive             run the LAN receiver standalone (no MCP; binds 127.0.0.1 by default)
   node server.mjs receive --print-systemd
@@ -499,7 +500,13 @@ Environment:
   HEALTH_LISTEN=1            also accept LAN pushes inside the MCP process (see receiver.mjs)
   HEALTH_LISTEN_HOST/PORT    receiver bind address (default 127.0.0.1:27184) and port
   HEALTH_LISTEN_TOKEN        receiver auth token, MANDATORY on a non-loopback bind
-  HEALTH_HTTP_TOKEN          bearer token for \`http\` mode, MANDATORY, 32+ characters (openssl rand -hex 32)
+  HEALTH_HTTP_TOKEN          bearer token for \`http\` mode. Mandatory, 32+ characters, unless
+                             HEALTH_HTTP_OAUTH=1, where it is an optional extra static bearer
+  HEALTH_HTTP_OAUTH=1        OAuth 2.1 authorization server in front of /mcp (PKCE, discovery, DCR)
+  HEALTH_HTTP_BASE_URL       public origin clients use, no path. OAuth issuer. Default http://HOST:PORT
+  HEALTH_OAUTH_OWNER_LOGINS  comma-separated Tailscale logins allowed to approve an OAuth connection
+  HEALTH_OAUTH_STATE_FILE    OAuth client registry and refresh-token hashes (mode 0600). Default:
+                             oauth-state.json under ~/.config/health-export-mcp/ (or HEALTH_OAUTH_SECRETS_DIR)
   HEALTH_HTTP_HOST/PORT      \`http\` bind address (default 127.0.0.1:27185)
   HEALTH_HTTP_ALLOWED_ORIGINS  comma-separated browser origins allowed in \`http\` mode (default none)
   HEALTH_HTTP_ALLOW_WRITES=1 expose add_event / remove_event over \`http\` (default: hidden, read-only)
@@ -744,10 +751,23 @@ if (IS_MAIN) {
     await garminCommand(argv);
   } else if (argv[0] === 'http') {
     // Streamable HTTP instead of stdio. Same handle(), same tools; write tools hidden unless
-    // HEALTH_HTTP_ALLOW_WRITES=1. Refuses to start without a strong token.
-    const { startHttpServer } = await import('./httpmcp.mjs');
+    // HEALTH_HTTP_ALLOW_WRITES=1. The default mode refuses to start without a strong static
+    // bearer. HEALTH_HTTP_OAUTH=1 places the authorization server in front and swaps the client
+    // bearer for an in-memory token before httpmcp.mjs sees the request (httpoauth.mjs).
     const writeTools = TOOLS.filter((t) => t.annotations && t.annotations.readOnlyHint === false).map((t) => t.name);
-    if (!startHttpServer({ handle, writeTools, log })) process.exit(1);
+    const oauthOn = process.env.HEALTH_HTTP_OAUTH === '1';
+    const started = oauthOn
+      ? await import('./httpoauth.mjs').then((m) => m.startOAuthHttpServer({ handle, writeTools, log }))
+      : await import('./httpmcp.mjs').then((m) => m.startHttpServer({ handle, writeTools, log }));
+    if (!started) process.exit(1);
+    if (oauthOn) {
+      const shutdown = () => {
+        try { started.flushOAuth?.(); } catch { /* the process is exiting */ }
+        started.close(() => process.exit(0));
+        setTimeout(() => process.exit(0), 2000).unref();
+      };
+      for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, shutdown);
+    }
     if (process.env.HEALTH_LISTEN === '1') {
       import('./receiver.mjs').then((r) => r.startReceiver()).catch((e) => log('receiver failed:', e.message));
     }

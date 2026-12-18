@@ -9,6 +9,13 @@ node_modules/
 .health-pair.json
 deeplinks.txt
 
+# OAuth 2.1 authorization-server state (client registrations and refresh-token hashes).
+# Default path is ~/.config/health-export-mcp/oauth-state.json, outside this repo.
+# These names cover a checkout-local HEALTH_OAUTH_STATE_FILE or HEALTH_OAUTH_SECRETS_DIR.
+secrets/
+oauth-state.json
+oauth-state.json.tmp
+
 # --- Growth org: internal artifacts must NEVER be committed to this PUBLIC repo ---
 # (they belong in the private health-export-ai repo or as Paperclip work products)
 docs/topics.txt

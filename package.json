@@ -3,7 +3,7 @@
   "mcpName": "io.github.PhilipAD/health-export-mcp",
   "version": "1.18.0",
   "type": "module",
-  "description": "MCP server for your own Apple Health data: 194 metrics, 21 tools (19 read-only), 23 prompts. Zero dependencies, local stdio (or token-gated Streamable HTTP), no account. Try it: npx -y health-export-mcp --demo",
+  "description": "MCP server for your own Apple Health data: 194 metrics, 21 tools (19 read-only), 23 prompts. Zero dependencies, local stdio (or token-gated Streamable HTTP, optional OAuth 2.1), no account. Try it: npx -y health-export-mcp --demo",
   "keywords": [
     "mcp",
     "mcp-server",
@@ -56,6 +56,9 @@
     "metric-catalog.mjs",
     "garmin.mjs",
     "httpmcp.mjs",
+    "httpoauth.mjs",
+    "oauth.mjs",
+    "logo-512.png",
     "prompts.mjs",
     "demo.mjs",
     "apply-mcp-config.mjs",
@@ -79,6 +82,7 @@
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test && node test/integration.mjs",
+    "test:oauth": "node --test oauth.test.mjs",
     "test:integration": "node test/integration.mjs",
     "check:package": "node scripts/check-package-contents.mjs",
     "prepublishOnly": "node scripts/check-package-contents.mjs"
