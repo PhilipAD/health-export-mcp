@@ -1,5 +1,7 @@
 # health-export-mcp
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-philipad-health-export-mcp-8b786689/badge.svg)](https://www.tensorblock.co/mcp/servers/github-philipad-health-export-mcp-8b786689)
+
 **An MCP server for your own Apple Health data.** 194 metrics, 21 tools (19 read-only, plus two that log events to their own file) and 23 prompts over local stdio, with zero dependencies, no account and no server of ours in the path. Your agent gets JSON with units, date ranges and coverage, and answers from your numbers.
 
 <p align="center">
